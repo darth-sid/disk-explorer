@@ -1,5 +1,6 @@
 mod app;
 mod fonts;
+mod orbit;
 mod scanning;
 mod treemap;
 

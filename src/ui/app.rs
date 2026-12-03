@@ -5,12 +5,20 @@ use egui::{
     Align, Align2, Color32, FontId, Key, Layout, Painter, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, vec2,
 };
 
+use super::orbit;
 use super::scanning::Scanning;
 use super::treemap::squarify;
 use crate::tree::{Kind, NodeId, Tree};
 
+#[derive(Clone, Copy, PartialEq)]
+enum View {
+    Treemap,
+    Orbit,
+}
+
 pub struct Viewer {
     parallel: bool,
+    view: View,
     scan: Option<Scan>,
     scanning: Option<Scanning>,
     error: Option<String>,
@@ -37,7 +45,7 @@ impl Scan {
 
 impl Viewer {
     pub fn new(dir: &Path, parallel: bool, ctx: &egui::Context) -> Self {
-        let mut viewer = Viewer { parallel, scan: None, scanning: None, error: None };
+        let mut viewer = Viewer { parallel, view: View::Treemap, scan: None, scanning: None, error: None };
         viewer.start_scan(dir, ctx);
         viewer
     }
@@ -86,7 +94,7 @@ impl eframe::App for Viewer {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
             if let Some(scan) = &mut self.scan {
-                breadcrumb(ui, scan);
+                breadcrumb(ui, scan, &mut self.view);
             }
             ui.add_space(4.0);
         });
@@ -103,11 +111,14 @@ impl eframe::App for Viewer {
 
         egui::Panel::right("list").resizable(true).default_size(360.0).show(ui, |ui| {
             let (opened, list_hover) = children_list(ui, &scan.tree, current, highlight);
-            nav = opened.map(Nav::Open).or(nav.take());
+            nav = opened.map(|child| Nav::Open(vec![child])).or(nav.take());
             hovered = list_hover;
         });
         egui::CentralPanel::default().show(ui, |ui| {
-            let (map_nav, map_hover) = treemap_view(ui, &scan.tree, current, highlight);
+            let (map_nav, map_hover) = match self.view {
+                View::Treemap => treemap_view(ui, &scan.tree, current, highlight),
+                View::Orbit => orbit::view(ui, &scan.tree, current, highlight),
+            };
             nav = map_nav.or(nav.take());
             hovered = hovered.or(map_hover);
         });
@@ -117,7 +128,7 @@ impl eframe::App for Viewer {
             ui.ctx().request_repaint();
         }
         match nav {
-            Some(Nav::Open(child)) => scan.trail.push(child),
+            Some(Nav::Open(path)) => scan.trail.extend(path),
             Some(Nav::Up) if scan.trail.len() > 1 => {
                 scan.trail.pop();
             }
@@ -127,8 +138,9 @@ impl eframe::App for Viewer {
     }
 }
 
-enum Nav {
-    Open(NodeId),
+pub(super) enum Nav {
+    /// Descend through these directories, outermost first.
+    Open(Vec<NodeId>),
     Up,
 }
 
@@ -186,7 +198,7 @@ fn treemap_view(
     let nav = if up {
         Some(Nav::Up)
     } else {
-        hovered.filter(|&c| clicked && tree.node(c).kind == Kind::Dir).map(Nav::Open)
+        hovered.filter(|&c| clicked && tree.node(c).kind == Kind::Dir).map(|c| Nav::Open(vec![c]))
     };
     (nav, hovered)
 }
@@ -194,14 +206,14 @@ fn treemap_view(
 /// Distinct hues for neighbouring entries (golden-ratio spacing), with
 /// alternating brightness so adjacent tiles separate even at similar hues.
 /// Directories are vivid and files softer, so structure stands out.
-fn tile_color(index: usize, kind: Kind) -> Color32 {
+pub(super) fn tile_color(index: usize, kind: Kind) -> Color32 {
     let hue = (index as f32 * 0.618_034).fract();
     let value_shift = if index % 2 == 0 { 0.0 } else { -0.14 };
     let (saturation, value) = if kind == Kind::Dir { (0.85, 0.66) } else { (0.6, 0.5) };
     Hsva::new(hue, saturation, value + value_shift, 1.0).into()
 }
 
-fn display_name(tree: &Tree, id: NodeId) -> String {
+pub(super) fn display_name(tree: &Tree, id: NodeId) -> String {
     let name = tree.name(id);
     if tree.node(id).kind == Kind::Dir { format!("{name}/") } else { name.to_owned() }
 }
@@ -224,7 +236,7 @@ fn draw_label(painter: &Painter, tile: Rect, name: &str, size: u64) {
     }
 }
 
-fn breadcrumb(ui: &mut egui::Ui, scan: &mut Scan) {
+fn breadcrumb(ui: &mut egui::Ui, scan: &mut Scan, view: &mut View) {
     let mut truncate_to = None;
     ui.horizontal(|ui| {
         let last = scan.trail.len() - 1;
@@ -243,6 +255,9 @@ fn breadcrumb(ui: &mut egui::Ui, scan: &mut Scan) {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let size = scan.tree.node(scan.current()).size;
             ui.label(RichText::new(human_size(size)).size(15.0).strong());
+            ui.add_space(12.0);
+            ui.selectable_value(view, View::Orbit, "Orbit");
+            ui.selectable_value(view, View::Treemap, "Treemap");
         });
     });
     if let Some(len) = truncate_to {
@@ -324,7 +339,7 @@ fn children_list(
     (opened, hovered)
 }
 
-pub fn human_size(bytes: u64) -> String {
+pub(super) fn human_size(bytes: u64) -> String {
     const UNITS: [&str; 6] = ["B", "KB", "MB", "GB", "TB", "PB"];
     let mut size = bytes as f64;
     let mut unit = 0;
