@@ -1,12 +1,9 @@
-mod output;
-mod scan;
-mod tree;
-
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::PathBuf;
 
 use clap::Parser;
+use disk_explorer::scan;
 
 /// Walk a directory and write the on-disk size of every node, one per line.
 #[derive(Parser)]
