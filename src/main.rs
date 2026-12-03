@@ -18,11 +18,23 @@ struct Args {
     /// Write the JSON tree to this file instead of stdout.
     #[arg(short, long)]
     output: Option<PathBuf>,
+
+    /// Worker threads: 1 scans single-threaded, 0 uses one per CPU core.
+    #[arg(short = 'j', long, default_value_t = 0)]
+    threads: usize,
 }
 
 fn main() -> io::Result<()> {
     let args = Args::parse();
-    let root = scan::scan(&args.path);
+    let root = if args.threads == 1 {
+        scan::scan(&args.path, false)
+    } else {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(args.threads)
+            .build()
+            .map_err(io::Error::other)?;
+        pool.install(|| scan::scan(&args.path, true))
+    };
 
     let sink: Box<dyn Write> = match &args.output {
         Some(path) => Box::new(File::create(path)?),

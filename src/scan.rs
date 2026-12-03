@@ -1,11 +1,15 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use rayon::prelude::*;
 
 use crate::tree::{disk_size, Kind, Node};
 
 /// Walks `path` without following symlinks. Entries that can't be read are
 /// reported on stderr and skipped so one bad directory doesn't abort the scan.
-pub fn scan(path: &Path) -> Node {
+///
+/// With `parallel`, sibling entries are scanned on the current rayon pool.
+pub fn scan(path: &Path, parallel: bool) -> Node {
     let name = display_name(path);
     let meta = match fs::symlink_metadata(path) {
         Ok(m) => m,
@@ -20,23 +24,33 @@ pub fn scan(path: &Path) -> Node {
         return Node::leaf(name, kind, disk_size(&meta));
     }
 
-    let children = match fs::read_dir(path) {
-        Ok(entries) => entries
-            .filter_map(|entry| match entry {
-                Ok(entry) => Some(scan(&entry.path())),
-                Err(e) => {
-                    eprintln!("warning: {}: {e}", path.display());
-                    None
-                }
-            })
-            .collect(),
-        Err(e) => {
-            eprintln!("warning: {}: {e}", path.display());
-            Vec::new()
-        }
+    let entries = read_entries(path);
+    let children = if parallel {
+        entries.par_iter().map(|p| scan(p, true)).collect()
+    } else {
+        entries.iter().map(|p| scan(p, false)).collect()
     };
 
     Node::dir(name, disk_size(&meta), children)
+}
+
+fn read_entries(dir: &Path) -> Vec<PathBuf> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            eprintln!("warning: {}: {e}", dir.display());
+            return Vec::new();
+        }
+    };
+    entries
+        .filter_map(|entry| match entry {
+            Ok(entry) => Some(entry.path()),
+            Err(e) => {
+                eprintln!("warning: {}: {e}", dir.display());
+                None
+            }
+        })
+        .collect()
 }
 
 pub fn display_name(path: &Path) -> String {
