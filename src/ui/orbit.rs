@@ -87,7 +87,7 @@ pub fn layout(tree: &Tree, dir: NodeId, bounds: Rect) -> Orbits {
 
 /// Draws `dir` as a centre body ringed by its children and grandchildren.
 /// Clicking a directory opens it (an outer one opens both levels) and
-/// double-clicking a file launches it; clicking the centre or right-clicking
+/// double-clicking a file reveals it; clicking the centre or right-clicking
 /// goes up. Also returns the child under the
 /// pointer, or the child an outer body hangs off, for linking with the list.
 ///
@@ -179,7 +179,7 @@ pub fn view(
         Item::Node(id) if tree.node(id).kind == Kind::Dir => Some(id),
         _ => None,
     };
-    let launches = |i: usize| match bodies[i].item {
+    let reveals = |i: usize| match bodies[i].item {
         Item::Node(id) if tree.node(id).kind != Kind::Dir => Some(id),
         _ => None,
     };
@@ -191,9 +191,9 @@ pub fn view(
             (2, Some(id)) => opens(bodies[i].parent.unwrap()).map(|parent| Nav::Open(vec![parent, id])),
             _ => None,
         },
-        Some(i) if double_clicked => match (bodies[i].depth, launches(i)) {
-            (1, Some(id)) => Some(Nav::Launch(vec![id])),
-            (2, Some(id)) => opens(bodies[i].parent.unwrap()).map(|parent| Nav::Launch(vec![parent, id])),
+        Some(i) if double_clicked => match (bodies[i].depth, reveals(i)) {
+            (1, Some(id)) => Some(Nav::Reveal(vec![id])),
+            (2, Some(id)) => opens(bodies[i].parent.unwrap()).map(|parent| Nav::Reveal(vec![parent, id])),
             _ => None,
         },
         _ => None,

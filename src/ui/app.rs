@@ -150,9 +150,9 @@ impl eframe::App for Viewer {
             scan.hovered = hovered;
             ui.ctx().request_repaint();
         }
-        if let Some(Nav::Launch(below)) = &nav {
+        if let Some(Nav::Reveal(below)) = &nav {
             let file = scan.path_of(below);
-            if let Err(e) = launch(&file) {
+            if let Err(e) = reveal(&file) {
                 self.error = Some(format!("{}: {e}", file.display()));
             }
             return;
@@ -172,24 +172,36 @@ pub(super) enum Nav {
     /// Descend through these directories, outermost first.
     Open(Vec<NodeId>),
     Up,
-    /// Open the file reached via these entries with its default app.
-    Launch(Vec<NodeId>),
+    /// Show the file reached via these entries in the file manager.
+    Reveal(Vec<NodeId>),
 }
 
-/// Hands `path` to the desktop to open, as double-clicking it there would.
-fn launch(path: &Path) -> io::Result<()> {
+/// Shows `path` selected in the system file manager. Linux has no standard
+/// way to select a file, so there it opens the containing folder.
+fn reveal(path: &Path) -> io::Result<()> {
     #[cfg(target_os = "macos")]
-    let mut command = Command::new("open");
+    let mut command = {
+        let mut c = Command::new("open");
+        c.arg("-R").arg(path);
+        c
+    };
     #[cfg(target_os = "windows")]
     let mut command = {
-        let mut c = Command::new("cmd");
-        c.args(["/C", "start", ""]);
+        use std::os::windows::process::CommandExt;
+        // Explorer parses this argument itself, so it can't go through the
+        // usual quoting.
+        let mut c = Command::new("explorer");
+        c.raw_arg(format!("/select,\"{}\"", path.display()));
         c
     };
     #[cfg(all(unix, not(target_os = "macos")))]
-    let mut command = Command::new("xdg-open");
+    let mut command = {
+        let mut c = Command::new("xdg-open");
+        c.arg(path.parent().unwrap_or(path));
+        c
+    };
 
-    let mut child = command.arg(path).spawn()?;
+    let mut child = command.spawn()?;
     // Reap the opener once it exits rather than leaving a zombie behind.
     thread::spawn(move || child.wait());
     Ok(())
@@ -203,7 +215,8 @@ fn empty_state(ui: &mut egui::Ui) {
 }
 
 /// Draws `dir`'s children as a treemap. Clicking a directory opens it,
-/// double-clicking a file launches it and right-clicking goes up a level. Also returns the child under the pointer.
+/// double-clicking a file reveals it in the file manager and right-clicking
+/// goes up a level. Also returns the child under the pointer.
 fn treemap_view(
     ui: &mut egui::Ui,
     tree: &Tree,
@@ -249,7 +262,7 @@ fn treemap_view(
     let nav = match hovered {
         _ if up => Some(Nav::Up),
         Some(c) if tree.node(c).kind == Kind::Dir => clicked.then(|| Nav::Open(vec![c])),
-        Some(c) => double_clicked.then(|| Nav::Launch(vec![c])),
+        Some(c) => double_clicked.then(|| Nav::Reveal(vec![c])),
         None => None,
     };
     (nav, hovered)
@@ -318,7 +331,7 @@ fn breadcrumb(ui: &mut egui::Ui, scan: &mut Scan, view: &mut View) {
 }
 
 /// Lists `dir`'s children largest first. Clicking a directory opens it;
-/// double-clicking a file launches it. Also returns the child under the pointer.
+/// double-clicking a file reveals it. Also returns the child under the pointer.
 fn children_list(
     ui: &mut egui::Ui,
     tree: &Tree,
@@ -386,7 +399,7 @@ fn children_list(
             if node.kind == Kind::Dir && response.clicked() {
                 nav = Some(Nav::Open(vec![child]));
             } else if node.kind != Kind::Dir && response.double_clicked() {
-                nav = Some(Nav::Launch(vec![child]));
+                nav = Some(Nav::Reveal(vec![child]));
             }
         }
     });
