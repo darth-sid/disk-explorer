@@ -3,18 +3,10 @@ mod fonts;
 mod scanning;
 mod treemap;
 
-use std::path::PathBuf;
+use std::path::Path;
 
-/// What the window shows on launch.
-pub enum Source {
-    Nothing,
-    /// A scan file written by the `disk-explorer` CLI.
-    File(PathBuf),
-    /// A directory to scan on a background thread.
-    Scan(PathBuf),
-}
-
-pub fn run(source: Source) -> eframe::Result {
+/// Opens the window and starts scanning `dir` in the background.
+pub fn run(dir: &Path) -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 700.0]),
         ..Default::default()
@@ -24,7 +16,7 @@ pub fn run(source: Source) -> eframe::Result {
         options,
         Box::new(|cc| {
             fonts::install(&cc.egui_ctx);
-            Ok(Box::new(app::Viewer::new(source, &cc.egui_ctx)))
+            Ok(Box::new(app::Viewer::new(dir, &cc.egui_ctx)))
         }),
     )
 }

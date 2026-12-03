@@ -1,17 +1,14 @@
-use std::fs::File;
-use std::io::BufReader;
 use std::path::Path;
 
-use disk_explorer::read::{self, Node, Tree};
-use disk_explorer::tree::Kind;
 use egui::ecolor::Hsva;
 use egui::{
     Align, Align2, Color32, FontId, Key, Layout, Painter, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, vec2,
 };
 
-use crate::Source;
-use crate::scanning::Scanning;
-use crate::treemap::squarify;
+use super::scanning::Scanning;
+use super::treemap::squarify;
+use crate::read::{Node, Tree};
+use crate::tree::Kind;
 
 pub struct Viewer {
     scan: Option<Scan>,
@@ -39,22 +36,10 @@ impl Scan {
 }
 
 impl Viewer {
-    pub fn new(source: Source, ctx: &egui::Context) -> Self {
+    pub fn new(dir: &Path, ctx: &egui::Context) -> Self {
         let mut viewer = Viewer { scan: None, scanning: None, error: None };
-        match source {
-            Source::Nothing => {}
-            Source::File(path) => viewer.open(&path),
-            Source::Scan(path) => viewer.start_scan(&path, ctx),
-        }
+        viewer.start_scan(dir, ctx);
         viewer
-    }
-
-    /// Opens a scan file written by the CLI.
-    fn open(&mut self, path: &Path) {
-        let tree = File::open(path)
-            .and_then(|file| read::read(BufReader::new(file)))
-            .map_err(|e| e.to_string());
-        self.show(tree, path);
     }
 
     fn start_scan(&mut self, path: &Path, ctx: &egui::Context) {
@@ -77,10 +62,8 @@ impl Viewer {
 impl eframe::App for Viewer {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let dropped = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()));
-        match dropped {
-            Some(path) if path.is_dir() => self.start_scan(&path, ui.ctx()),
-            Some(path) => self.open(&path),
-            None => {}
+        if let Some(path) = dropped.filter(|p| p.is_dir()) {
+            self.start_scan(&path, ui.ctx());
         }
 
         if let Some(scanning) = &self.scanning {
@@ -152,8 +135,7 @@ enum Nav {
 fn empty_state(ui: &mut egui::Ui) {
     ui.vertical_centered(|ui| {
         ui.add_space(ui.available_height() / 2.0 - 30.0);
-        ui.heading("Drop a folder or scan file here");
-        ui.label(RichText::new("folders are scanned, scan files are opened").weak());
+        ui.heading("Drop a folder here to scan it");
     });
 }
 

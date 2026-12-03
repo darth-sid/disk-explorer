@@ -6,8 +6,8 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use disk_explorer::read::{self, Tree};
-use disk_explorer::scan;
+use crate::read::{self, Tree};
+use crate::scan;
 use egui::RichText;
 
 /// A scan running on a background thread.

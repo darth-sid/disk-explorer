@@ -828,16 +828,9 @@ name = "disk-explorer"
 version = "0.1.0"
 dependencies = [
  "clap",
- "rayon",
-]
-
-[[package]]
-name = "disk-explorer-viewer"
-version = "0.1.0"
-dependencies = [
- "disk-explorer",
  "eframe",
  "egui",
+ "rayon",
 ]
 
 [[package]]
