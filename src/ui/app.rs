@@ -10,6 +10,7 @@ use super::treemap::squarify;
 use crate::tree::{Kind, NodeId, Tree};
 
 pub struct Viewer {
+    parallel: bool,
     scan: Option<Scan>,
     scanning: Option<Scanning>,
     error: Option<String>,
@@ -35,8 +36,8 @@ impl Scan {
 }
 
 impl Viewer {
-    pub fn new(dir: &Path, ctx: &egui::Context) -> Self {
-        let mut viewer = Viewer { scan: None, scanning: None, error: None };
+    pub fn new(dir: &Path, parallel: bool, ctx: &egui::Context) -> Self {
+        let mut viewer = Viewer { parallel, scan: None, scanning: None, error: None };
         viewer.start_scan(dir, ctx);
         viewer
     }
@@ -44,7 +45,7 @@ impl Viewer {
     fn start_scan(&mut self, path: &Path, ctx: &egui::Context) {
         self.scan = None;
         self.error = None;
-        self.scanning = Some(Scanning::start(path, ctx));
+        self.scanning = Some(Scanning::start(path, self.parallel, ctx));
     }
 
     fn show(&mut self, tree: Result<Tree, String>, source: &Path) {

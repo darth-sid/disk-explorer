@@ -17,7 +17,7 @@ pub struct Scanning {
 }
 
 impl Scanning {
-    pub fn start(path: &Path, ctx: &egui::Context) -> Self {
+    pub fn start(path: &Path, parallel: bool, ctx: &egui::Context) -> Self {
         // Canonical so the root shows a real name rather than ".".
         let root = path.canonicalize().unwrap_or_else(|_| path.to_owned());
         let builder = Arc::new(TreeBuilder::default());
@@ -25,7 +25,7 @@ impl Scanning {
 
         let (scan_root, scan_builder, ctx) = (root.clone(), builder.clone(), ctx.clone());
         thread::spawn(move || {
-            scan::scan(&scan_root, true, &scan_builder);
+            scan::scan(&scan_root, parallel, &scan_builder);
             let _ = send.send(scan_builder.finish());
             ctx.request_repaint();
         });
