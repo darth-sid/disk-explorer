@@ -1,20 +1,30 @@
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs::{self, DirEntry, Metadata};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::tree::{NodeId, TreeBuilder, disk_size, Kind};
 
 /// Walks `path`, adding each node to `out` as soon as its size is known.
 /// Only nodes that take space are added: symlinks, repeat links to an
 /// already-counted file and anything totalling 0 bytes are skipped. Entries
-/// that can't be read are reported on stderr and skipped.
+/// that can't be read are skipped and reported on stderr, with permission
+/// errors summed into one line since macOS denies whole swathes of ~/Library.
 ///
 /// With `parallel`, subdirectories are scanned on the current rayon pool.
 pub fn scan(path: &Path, parallel: bool, out: &TreeBuilder) {
-    let scanner = Scanner { parallel, seen_links: Mutex::new(HashSet::new()), out };
+    let scanner = Scanner { parallel, seen_links: Mutex::new(HashSet::new()), denied: AtomicU64::new(0), out };
     scanner.scan(path);
+    let denied = scanner.denied.into_inner();
+    if denied > 0 {
+        eprintln!(
+            "warning: skipped {denied} entries without read permission \
+             (on macOS, grant your terminal Full Disk Access to include them)"
+        );
+    }
 }
 
 struct Scanned {
@@ -41,6 +51,7 @@ struct Scanner<'a> {
     /// (device, inode) of multiply-linked files already counted, so deleting
     /// one link isn't reported as freeing space it doesn't.
     seen_links: Mutex<HashSet<(u64, u64)>>,
+    denied: AtomicU64,
     out: &'a TreeBuilder,
 }
 
@@ -55,7 +66,15 @@ impl Scanner<'_> {
                 let name = path.file_name().unwrap_or(path.as_os_str());
                 self.leaf(&meta, name);
             }
-            Err(e) => eprintln!("warning: {}: {e}", path.display()),
+            Err(e) => self.warn(path, &e),
+        }
+    }
+
+    fn warn(&self, path: &Path, e: &io::Error) {
+        if e.kind() == io::ErrorKind::PermissionDenied {
+            self.denied.fetch_add(1, Ordering::Relaxed);
+        } else {
+            eprintln!("warning: {}: {e}", path.display());
         }
     }
 
@@ -73,14 +92,14 @@ impl Scanner<'_> {
 
         if self.parallel {
             rayon::scope(|s| {
-                for entry in entries(path) {
+                for entry in self.entries(path) {
                     if let Some((subdir, size)) = self.visit(entry, &add) {
                         s.spawn(move |_| add(self.scan_dir(&subdir, size)));
                     }
                 }
             });
         } else {
-            for entry in entries(path) {
+            for entry in self.entries(path) {
                 if let Some((subdir, size)) = self.visit(entry, &add) {
                     add(self.scan_dir(&subdir, size));
                 }
@@ -102,7 +121,7 @@ impl Scanner<'_> {
             Ok(meta) if meta.is_dir() => return Some((entry.path(), disk_size(&meta))),
             Ok(meta) if meta.is_symlink() || self.is_repeat_hardlink(&meta) => {}
             Ok(meta) => add(self.leaf(&meta, &entry.file_name())),
-            Err(e) => eprintln!("warning: {}: {e}", entry.path().display()),
+            Err(e) => self.warn(&entry.path(), &e),
         }
         None
     }
@@ -113,6 +132,11 @@ impl Scanner<'_> {
             return None;
         }
         Some(Scanned { id: self.out.leaf(Kind::from_metadata(meta), size, name), size })
+    }
+
+    fn entries<'s>(&'s self, dir: &'s Path) -> impl Iterator<Item = DirEntry> + 's {
+        let entries = fs::read_dir(dir).inspect_err(|e| self.warn(dir, e)).ok();
+        entries.into_iter().flatten().filter_map(move |entry| entry.inspect_err(|e| self.warn(dir, e)).ok())
     }
 
     #[cfg(unix)]
@@ -128,13 +152,4 @@ impl Scanner<'_> {
     fn is_repeat_hardlink(&self, _meta: &Metadata) -> bool {
         false
     }
-}
-
-fn entries(dir: &Path) -> impl Iterator<Item = DirEntry> {
-    let entries = fs::read_dir(dir)
-        .inspect_err(|e| eprintln!("warning: {}: {e}", dir.display()))
-        .ok();
-    entries.into_iter().flatten().filter_map(move |entry| {
-        entry.inspect_err(|e| eprintln!("warning: {}: {e}", dir.display())).ok()
-    })
 }

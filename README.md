@@ -41,8 +41,10 @@ current directory's contents listed by size alongside.
 Sizes are bytes allocated on disk; a directory's size includes everything
 below it. Symlinks are skipped, hard-linked files are counted once (under
 whichever link the scan reaches first, which can vary between parallel runs),
-and entries that take no space are left out. Unreadable entries are reported
-on stderr and skipped.
+and entries that take no space are left out. Unreadable entries are skipped,
+with a warning on stderr; permission errors are totalled into one line. On
+macOS, folders such as `~/Library/Containers` are only readable with Full Disk
+Access (System Settings › Privacy & Security), granted to your terminal.
 
 ## JSON
 
