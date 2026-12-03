@@ -50,7 +50,7 @@ d12288:1,1,1 src
 
 Each line is `<kind><size>[:<children>] <name>`:
 
-- `kind` is `f` file, `d` directory or `o` other (sockets, devices, ...).
+- `kind` is `f` file, `d` directory or `o` other.
 - `size` is bytes allocated on disk; for directories it includes everything below.
 - `children` (directories only, possibly empty) lists child line numbers as
   gaps, newest first: the first is back from the directory's own line, each
@@ -60,6 +60,9 @@ Each line is `<kind><size>[:<children>] <name>`:
   and newline escaped as `\\` and `\n`. Full paths come from walking up parents.
 - Every child is written before its parent, so the scan root is the last line.
   Order is otherwise unspecified, and parallel scans interleave subtrees.
+- Only nodes that take space are written: anything totalling 0 bytes (empty
+  files and directories, sockets, ...) is left out, so output is empty if the
+  whole tree is.
 - Symlinks are skipped, since they take no space of their own. A symlink given
   as the scan path is followed.
 - A hard-linked file appears once, under whichever link the scan reaches

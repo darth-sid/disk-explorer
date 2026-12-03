@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::fs::{self, DirEntry, Metadata};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -7,10 +8,10 @@ use std::sync::Mutex;
 use crate::output::Output;
 use crate::tree::{disk_size, Kind};
 
-/// Walks `path`, streaming each node to `out` as
-/// soon as its size is known. Symlinks and repeat links to an already-seen
-/// file are skipped: they take no space of their own. Entries that can't be read are reported on stderr
-/// and skipped.
+/// Walks `path`, streaming each node to `out` as soon as its size is known.
+/// Only nodes that take space are written: symlinks, repeat links to an
+/// already-counted file and anything totalling 0 bytes are skipped. Entries
+/// that can't be read are reported on stderr and skipped.
 ///
 /// With `parallel`, subdirectories are scanned on the current rayon pool.
 pub fn scan<W: Write + Send>(path: &Path, parallel: bool, out: W) -> io::Result<W> {
@@ -45,19 +46,17 @@ struct Scanner<W> {
 }
 
 impl<W: Write + Send> Scanner<W> {
-    fn scan(&self, path: &Path) -> Scanned {
-        let name = path.file_name().unwrap_or(path.as_os_str());
+    fn scan(&self, path: &Path) {
         // Follows a symlink only for the root, since the user named it.
         match fs::metadata(path) {
-            Ok(meta) if meta.is_dir() => self.scan_dir(path, disk_size(&meta)),
+            Ok(meta) if meta.is_dir() => {
+                self.scan_dir(path, disk_size(&meta));
+            }
             Ok(meta) => {
-                let size = disk_size(&meta);
-                Scanned { line: self.out.leaf(Kind::from_metadata(&meta), size, name), size }
+                let name = path.file_name().unwrap_or(path.as_os_str());
+                self.leaf(&meta, name);
             }
-            Err(e) => {
-                eprintln!("warning: {}: {e}", path.display());
-                Scanned { line: self.out.leaf(Kind::Other, 0, name), size: 0 }
-            }
+            Err(e) => eprintln!("warning: {}: {e}", path.display()),
         }
     }
 
@@ -65,9 +64,13 @@ impl<W: Write + Send> Scanner<W> {
     /// a directory only holds a line number per child while it's open.
     /// Subdirectories are scanned in place, or handed to the rayon pool when
     /// parallel; either way they report back through `children`.
-    fn scan_dir(&self, path: &Path, own_size: u64) -> Scanned {
+    fn scan_dir(&self, path: &Path, own_size: u64) -> Option<Scanned> {
         let children = Mutex::new(Children { size: own_size, lines: Vec::new() });
-        let add = |c: Scanned| children.lock().unwrap().add(c);
+        let add = |c: Option<Scanned>| {
+            if let Some(c) = c {
+                children.lock().unwrap().add(c);
+            }
+        };
 
         if self.parallel {
             rayon::scope(|s| {
@@ -86,27 +89,31 @@ impl<W: Write + Send> Scanner<W> {
         }
 
         let Children { size, lines } = children.into_inner().unwrap();
+        if size == 0 {
+            return None;
+        }
         let name = path.file_name().unwrap_or(path.as_os_str());
-        Scanned { line: self.out.dir(size, lines, name), size }
+        Some(Scanned { line: self.out.dir(size, lines, name), size })
     }
 
     /// Writes a non-directory entry and reports it via `add`; returns the
     /// path and own size of a directory entry for the caller to scan.
-    fn visit(&self, entry: DirEntry, add: &impl Fn(Scanned)) -> Option<(PathBuf, u64)> {
-        let name = entry.file_name();
+    fn visit(&self, entry: DirEntry, add: &impl Fn(Option<Scanned>)) -> Option<(PathBuf, u64)> {
         match entry.metadata() {
             Ok(meta) if meta.is_dir() => return Some((entry.path(), disk_size(&meta))),
             Ok(meta) if meta.is_symlink() || self.is_repeat_hardlink(&meta) => {}
-            Ok(meta) => {
-                let size = disk_size(&meta);
-                add(Scanned { line: self.out.leaf(Kind::from_metadata(&meta), size, &name), size });
-            }
-            Err(e) => {
-                eprintln!("warning: {}: {e}", entry.path().display());
-                add(Scanned { line: self.out.leaf(Kind::Other, 0, &name), size: 0 });
-            }
+            Ok(meta) => add(self.leaf(&meta, &entry.file_name())),
+            Err(e) => eprintln!("warning: {}: {e}", entry.path().display()),
         }
         None
+    }
+
+    fn leaf(&self, meta: &Metadata, name: &OsStr) -> Option<Scanned> {
+        let size = disk_size(meta);
+        if size == 0 {
+            return None;
+        }
+        Some(Scanned { line: self.out.leaf(Kind::from_metadata(meta), size, name), size })
     }
 
     #[cfg(unix)]
