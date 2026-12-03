@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use disk_explorer::read::{self, Node, Tree};
 use disk_explorer::tree::Kind;
 use egui::ecolor::Hsva;
-use egui::{Align2, Color32, FontId, Key, Painter, Rect, ScrollArea, Sense, Stroke, StrokeKind, vec2};
+use egui::{
+    Align, Align2, Color32, FontId, Key, Layout, Painter, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, vec2,
+};
 
 use crate::treemap::squarify;
 
@@ -18,6 +20,8 @@ struct Scan {
     tree: Tree,
     /// Path from the root to the directory being viewed.
     trail: Vec<usize>,
+    /// Child under the pointer in either view, highlighted in both.
+    hovered: Option<usize>,
 }
 
 impl Scan {
@@ -50,7 +54,7 @@ fn load(path: &Path) -> Result<Scan, String> {
     let file = File::open(path).map_err(|e| e.to_string())?;
     let tree = read::read(BufReader::new(file)).map_err(|e| e.to_string())?;
     let root = tree.root().ok_or("scan is empty")?;
-    Ok(Scan { tree, trail: vec![root] })
+    Ok(Scan { tree, trail: vec![root], hovered: None })
 }
 
 impl eframe::App for Viewer {
@@ -61,43 +65,49 @@ impl eframe::App for Viewer {
         }
 
         egui::Panel::top("top").show(ui, |ui| {
+            ui.add_space(4.0);
             if let Some(error) = &self.error {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
             if let Some(scan) = &mut self.scan {
                 breadcrumb(ui, scan);
             }
+            ui.add_space(4.0);
         });
 
         let Some(scan) = &mut self.scan else {
-            egui::CentralPanel::default().show(ui, |ui| {
-                ui.centered_and_justified(|ui| {
-                    ui.label("Drop a scan file here, or pass one as an argument.");
-                });
-            });
+            egui::CentralPanel::default().show(ui, empty_state);
             return;
         };
 
         let current = scan.current();
+        let highlight = scan.hovered;
         let mut nav = ui.input(|i| i.key_pressed(Key::Backspace)).then_some(Nav::Up);
-        egui::Panel::right("list").resizable(true).default_size(340.0).show(ui, |ui| {
-            if let Some(child) = children_list(ui, &scan.tree, current) {
-                nav = Some(Nav::Open(child));
-            }
+        let mut hovered = None;
+
+        egui::Panel::right("list").resizable(true).default_size(360.0).show(ui, |ui| {
+            let (opened, list_hover) = children_list(ui, &scan.tree, current, highlight);
+            nav = opened.map(Nav::Open).or(nav.take());
+            hovered = list_hover;
         });
         egui::CentralPanel::default().show(ui, |ui| {
-            if let Some(n) = treemap_view(ui, &scan.tree, current) {
-                nav = Some(n);
-            }
+            let (map_nav, map_hover) = treemap_view(ui, &scan.tree, current, highlight);
+            nav = map_nav.or(nav.take());
+            hovered = hovered.or(map_hover);
         });
 
+        if hovered != scan.hovered {
+            scan.hovered = hovered;
+            ui.ctx().request_repaint();
+        }
         match nav {
             Some(Nav::Open(child)) => scan.trail.push(child),
             Some(Nav::Up) if scan.trail.len() > 1 => {
                 scan.trail.pop();
             }
-            _ => {}
+            _ => return,
         }
+        scan.hovered = None;
     }
 }
 
@@ -106,114 +116,180 @@ enum Nav {
     Up,
 }
 
+fn empty_state(ui: &mut egui::Ui) {
+    ui.vertical_centered(|ui| {
+        ui.add_space(ui.available_height() / 2.0 - 30.0);
+        ui.heading("Drop a scan file here");
+        ui.label(RichText::new("or pass one as an argument").weak());
+    });
+}
+
 /// Draws `dir`'s children as a treemap. Clicking a directory opens it;
-/// right-clicking goes up a level.
-fn treemap_view(ui: &mut egui::Ui, tree: &Tree, dir: usize) -> Option<Nav> {
+/// right-clicking goes up a level. Also returns the child under the pointer.
+fn treemap_view(ui: &mut egui::Ui, tree: &Tree, dir: usize, highlight: Option<usize>) -> (Option<Nav>, Option<usize>) {
     let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click());
-    let children = &tree.nodes[dir].children;
-    let sizes: Vec<u64> = children.iter().map(|&c| tree.nodes[c].size).collect();
-    let rects = squarify(&sizes, response.rect);
+    let parent = &tree.nodes[dir];
+    let sizes: Vec<u64> = parent.children.iter().map(|&c| tree.nodes[c].size).collect();
+    let rects = squarify(&sizes, response.rect.shrink(2.0));
 
     let pointer = response.hover_pos();
     let mut hovered = None;
-    let border = Stroke::new(1.0, ui.visuals().extreme_bg_color);
-    for (&child, &rect) in children.iter().zip(&rects) {
+    for (index, (&child, &rect)) in parent.children.iter().zip(&rects).enumerate() {
         // Children are largest first, so everything after this is too small to see.
         if rect.area() < 1.0 {
             break;
         }
         let node = &tree.nodes[child];
-        painter.rect(rect, 0.0, tile_color(node), border, StrokeKind::Inside);
-        draw_label(&painter, rect, node);
-        if pointer.is_some_and(|p| rect.contains(p)) {
-            hovered = Some((child, rect));
+        let under_pointer = pointer.is_some_and(|p| rect.contains(p));
+        if under_pointer {
+            hovered = Some(child);
         }
+
+        let tile = if rect.width() > 3.0 && rect.height() > 3.0 { rect.shrink(1.0) } else { rect };
+        let mut fill = tile_color(index, node.kind);
+        if under_pointer || highlight == Some(child) {
+            fill = fill.lerp_to_gamma(Color32::WHITE, 0.3);
+            painter.rect(tile, 3.0, fill, Stroke::new(1.5, Color32::WHITE), StrokeKind::Inside);
+        } else {
+            painter.rect_filled(tile, 3.0, fill);
+        }
+        draw_label(&painter, tile, node);
     }
 
     let (clicked, up) = (response.clicked(), response.secondary_clicked());
-    if let Some((child, rect)) = hovered {
-        painter.rect_stroke(rect, 0.0, Stroke::new(2.0, Color32::WHITE), StrokeKind::Inside);
+    if let Some(child) = hovered {
         let node = &tree.nodes[child];
-        response.on_hover_text_at_pointer(format!("{}\n{}", node.name, human_size(node.size)));
+        let share = 100.0 * node.size as f64 / parent.size.max(1) as f64;
+        response.on_hover_text_at_pointer(format!("{}\n{}  ·  {share:.1}%", node.name, human_size(node.size)));
     }
 
-    if up {
-        return Some(Nav::Up);
-    }
-    match hovered {
-        Some((child, _)) if clicked && tree.nodes[child].kind == Kind::Dir => Some(Nav::Open(child)),
-        _ => None,
-    }
+    let nav = if up {
+        Some(Nav::Up)
+    } else {
+        hovered.filter(|&c| clicked && tree.nodes[c].kind == Kind::Dir).map(Nav::Open)
+    };
+    (nav, hovered)
 }
 
-fn tile_color(node: &Node) -> Color32 {
-    // Hue by kind, nudged per name so neighbouring tiles are distinguishable.
-    let hash = node.name.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
-    let base = if node.kind == Kind::Dir { 0.58 } else { 0.08 };
-    let hue = base + (hash % 100) as f32 / 100.0 * 0.08;
-    Hsva::new(hue, 0.45, 0.85, 1.0).into()
+/// Distinct hues for neighbouring entries (golden-ratio spacing); directories
+/// are saturated, files muted, so structure stands out.
+fn tile_color(index: usize, kind: Kind) -> Color32 {
+    let hue = (index as f32 * 0.618_034).fract();
+    let (saturation, value) = if kind == Kind::Dir { (0.45, 0.82) } else { (0.18, 0.74) };
+    Hsva::new(hue, saturation, value, 1.0).into()
 }
 
-fn draw_label(painter: &Painter, rect: Rect, node: &Node) {
-    if rect.width() < 40.0 || rect.height() < 16.0 {
+fn draw_label(painter: &Painter, tile: Rect, node: &Node) {
+    if tile.width() < 44.0 || tile.height() < 18.0 {
         return;
     }
-    let text = if rect.height() >= 32.0 {
-        format!("{}\n{}", node.name, human_size(node.size))
-    } else {
-        node.name.clone()
-    };
-    painter.with_clip_rect(rect.shrink(2.0)).text(
-        rect.left_top() + vec2(4.0, 3.0),
-        Align2::LEFT_TOP,
-        text,
-        FontId::proportional(12.0),
-        Color32::BLACK,
-    );
+    let painter = painter.with_clip_rect(tile.shrink(3.0));
+    let origin = tile.left_top() + vec2(6.0, 4.0);
+    let name = if node.kind == Kind::Dir { format!("{}/", node.name) } else { node.name.clone() };
+    painter.text(origin, Align2::LEFT_TOP, name, FontId::proportional(13.0), Color32::from_black_alpha(220));
+    if tile.height() >= 36.0 {
+        painter.text(
+            origin + vec2(0.0, 16.0),
+            Align2::LEFT_TOP,
+            human_size(node.size),
+            FontId::proportional(11.0),
+            Color32::from_black_alpha(140),
+        );
+    }
 }
 
 fn breadcrumb(ui: &mut egui::Ui, scan: &mut Scan) {
     let mut truncate_to = None;
-    ui.horizontal_wrapped(|ui| {
+    ui.horizontal(|ui| {
+        let last = scan.trail.len() - 1;
         for (depth, &node) in scan.trail.iter().enumerate() {
             if depth > 0 {
-                ui.label("/");
+                ui.label(RichText::new("›").weak());
             }
-            if ui.link(&scan.tree.nodes[node].name).clicked() {
+            let mut text = RichText::new(&scan.tree.nodes[node].name).size(14.0);
+            if depth == last {
+                text = text.strong();
+            }
+            if ui.add(egui::Button::new(text).frame(false)).clicked() {
                 truncate_to = Some(depth + 1);
             }
         }
-        let current = &scan.tree.nodes[scan.current()];
-        ui.label(format!("  {}", human_size(current.size)));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let size = scan.tree.nodes[scan.current()].size;
+            ui.label(RichText::new(human_size(size)).size(15.0).strong());
+        });
     });
     if let Some(len) = truncate_to {
         scan.trail.truncate(len);
     }
 }
 
-/// Lists `dir`'s children largest first; returns a subdirectory the user opened.
-fn children_list(ui: &mut egui::Ui, tree: &Tree, dir: usize) -> Option<usize> {
+/// Lists `dir`'s children largest first. Returns a subdirectory the user
+/// opened and the child under the pointer.
+fn children_list(ui: &mut egui::Ui, tree: &Tree, dir: usize, highlight: Option<usize>) -> (Option<usize>, Option<usize>) {
     let parent = &tree.nodes[dir];
-    let mut opened = None;
-    let row_height = ui.text_style_height(&egui::TextStyle::Body) + 4.0;
+    let (mut opened, mut hovered) = (None, None);
+    let row_height = 30.0;
+    let visuals = ui.visuals().clone();
+
     ScrollArea::vertical().auto_shrink(false).show_rows(ui, row_height, parent.children.len(), |ui, rows| {
-        for &child in &parent.children[rows] {
+        for index in rows {
+            let child = parent.children[index];
             let node = &tree.nodes[child];
-            ui.horizontal(|ui| {
-                let fraction = node.size as f32 / parent.size.max(1) as f32;
-                ui.add(egui::ProgressBar::new(fraction).desired_width(80.0));
-                ui.add_sized([80.0, row_height], egui::Label::new(human_size(node.size)));
-                if node.kind == Kind::Dir {
-                    if ui.link(format!("{}/", node.name)).clicked() {
-                        opened = Some(child);
-                    }
-                } else {
-                    ui.label(&node.name);
-                }
-            });
+            let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), row_height), Sense::click());
+            let painter = ui.painter_at(rect);
+
+            if response.hovered() || highlight == Some(child) {
+                painter.rect_filled(rect, 4.0, visuals.widgets.hovered.weak_bg_fill);
+            } else if index % 2 == 1 {
+                painter.rect_filled(rect, 4.0, visuals.faint_bg_color);
+            }
+
+            let color = tile_color(index, node.kind);
+            let swatch = Rect::from_center_size(rect.left_center() + vec2(14.0, -2.0), vec2(10.0, 10.0));
+            painter.rect_filled(swatch, 2.0, color);
+
+            let size_text = human_size(node.size);
+            let share = node.size as f32 / parent.size.max(1) as f32;
+            painter.text(
+                rect.right_center() + vec2(-10.0, -2.0),
+                Align2::RIGHT_CENTER,
+                &size_text,
+                FontId::proportional(13.0),
+                visuals.strong_text_color(),
+            );
+            painter.text(
+                rect.right_center() + vec2(-82.0, -2.0),
+                Align2::RIGHT_CENTER,
+                format!("{:.0}%", share * 100.0),
+                FontId::proportional(11.0),
+                visuals.weak_text_color(),
+            );
+
+            let name = if node.kind == Kind::Dir { format!("{}/", node.name) } else { node.name.clone() };
+            let name_area = Rect::from_min_max(rect.min, rect.max - vec2(120.0, 0.0));
+            ui.painter_at(name_area).text(
+                rect.left_center() + vec2(28.0, -2.0),
+                Align2::LEFT_CENTER,
+                name,
+                FontId::proportional(13.0),
+                visuals.text_color(),
+            );
+
+            let bar_left = rect.left() + 28.0;
+            let bar_width = (rect.right() - 10.0 - bar_left) * share;
+            let bar = Rect::from_min_size(egui::pos2(bar_left, rect.bottom() - 5.0), vec2(bar_width.max(1.0), 2.0));
+            painter.rect_filled(bar, 1.0, color);
+
+            if response.hovered() {
+                hovered = Some(child);
+            }
+            if response.clicked() && node.kind == Kind::Dir {
+                opened = Some(child);
+            }
         }
     });
-    opened
+    (opened, hovered)
 }
 
 pub fn human_size(bytes: u64) -> String {
