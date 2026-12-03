@@ -38,16 +38,28 @@ Unreadable entries are reported on stderr and skipped.
 
 ## Viewer
 
-A desktop app that shows a scan as a treemap, with the current directory's
-contents listed by size alongside.
+Two desktop commands show a scan as a treemap, with the current directory's
+contents listed by size alongside:
 
 ```sh
+# Scan and browse in one step (defaults to the current directory)
+cargo run --release -p disk-explorer-viewer --bin disk-explorer-app -- ~
+
+# Browse a scan file written by the CLI
 disk-explorer ~ -o home.txt
-cargo run --release -p disk-explorer-viewer -- home.txt
+cargo run --release -p disk-explorer-viewer --bin disk-explorer-viewer -- home.txt
 ```
 
-You can also drop a scan file onto the window. Click a directory tile or list
-entry to open it; right-click, Backspace or the breadcrumb goes back up.
+Dropping a folder onto either window scans it; dropping a scan file opens it.
+Click a directory tile or list entry to open it; right-click, Backspace or the
+breadcrumb goes back up.
+
+To install all three commands:
+
+```sh
+cargo install --path .
+cargo install --path viewer
+```
 
 ## Output
 

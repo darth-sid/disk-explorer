@@ -10,10 +10,12 @@ use egui::{
 };
 
 use crate::Source;
+use crate::scanning::Scanning;
 use crate::treemap::squarify;
 
 pub struct Viewer {
     scan: Option<Scan>,
+    scanning: Option<Scanning>,
     error: Option<String>,
 }
 
@@ -26,43 +28,73 @@ struct Scan {
 }
 
 impl Scan {
+    fn new(tree: Tree) -> Result<Self, String> {
+        let root = tree.root().ok_or("nothing to show: everything is empty")?;
+        Ok(Scan { tree, trail: vec![root], hovered: None })
+    }
+
     fn current(&self) -> usize {
         *self.trail.last().unwrap()
     }
 }
 
 impl Viewer {
-    pub fn new(source: Source) -> Self {
-        let mut viewer = Viewer { scan: None, error: None };
-        if let Source::File(path) = source {
-            viewer.open(&path);
+    pub fn new(source: Source, ctx: &egui::Context) -> Self {
+        let mut viewer = Viewer { scan: None, scanning: None, error: None };
+        match source {
+            Source::Nothing => {}
+            Source::File(path) => viewer.open(&path),
+            Source::Scan(path) => viewer.start_scan(&path, ctx),
         }
         viewer
     }
 
+    /// Opens a scan file written by the CLI.
     fn open(&mut self, path: &Path) {
-        match load(path) {
+        let tree = File::open(path)
+            .and_then(|file| read::read(BufReader::new(file)))
+            .map_err(|e| e.to_string());
+        self.show(tree, path);
+    }
+
+    fn start_scan(&mut self, path: &Path, ctx: &egui::Context) {
+        self.scan = None;
+        self.error = None;
+        self.scanning = Some(Scanning::start(path, ctx));
+    }
+
+    fn show(&mut self, tree: Result<Tree, String>, source: &Path) {
+        match tree.and_then(Scan::new) {
             Ok(scan) => {
                 self.scan = Some(scan);
                 self.error = None;
             }
-            Err(e) => self.error = Some(format!("{}: {e}", path.display())),
+            Err(e) => self.error = Some(format!("{}: {e}", source.display())),
         }
     }
-}
-
-fn load(path: &Path) -> Result<Scan, String> {
-    let file = File::open(path).map_err(|e| e.to_string())?;
-    let tree = read::read(BufReader::new(file)).map_err(|e| e.to_string())?;
-    let root = tree.root().ok_or("scan is empty")?;
-    Ok(Scan { tree, trail: vec![root], hovered: None })
 }
 
 impl eframe::App for Viewer {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let dropped = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()));
-        if let Some(path) = dropped {
-            self.open(&path);
+        match dropped {
+            Some(path) if path.is_dir() => self.start_scan(&path, ui.ctx()),
+            Some(path) => self.open(&path),
+            None => {}
+        }
+
+        if let Some(scanning) = &self.scanning {
+            match scanning.poll() {
+                Some(tree) => {
+                    let root = scanning.root().to_owned();
+                    self.scanning = None;
+                    self.show(tree, &root);
+                }
+                None => {
+                    egui::CentralPanel::default().show(ui, |ui| scanning.progress_ui(ui));
+                    return;
+                }
+            }
         }
 
         egui::Panel::top("top").show(ui, |ui| {
@@ -120,8 +152,8 @@ enum Nav {
 fn empty_state(ui: &mut egui::Ui) {
     ui.vertical_centered(|ui| {
         ui.add_space(ui.available_height() / 2.0 - 30.0);
-        ui.heading("Drop a scan file here");
-        ui.label(RichText::new("or pass one as an argument").weak());
+        ui.heading("Drop a folder or scan file here");
+        ui.label(RichText::new("folders are scanned, scan files are opened").weak());
     });
 }
 
