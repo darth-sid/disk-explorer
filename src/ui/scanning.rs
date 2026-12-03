@@ -4,9 +4,10 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use egui::{Align2, vec2};
+
 use crate::scan;
 use crate::tree::{Tree, TreeBuilder};
-use egui::RichText;
 
 /// A scan running on a background thread.
 pub struct Scanning {
@@ -54,10 +55,24 @@ impl Scanning {
             ui.add(egui::Spinner::new().size(28.0));
             ui.add_space(10.0);
             ui.heading(format!("Scanning {}", self.root.display()));
-            ui.label(RichText::new(format!("{} entries · {elapsed:.1}s", group_digits(entries))).weak());
+            ui.add_space(4.0);
+            stats_row(ui, &format!("{} entries", group_digits(entries)), &format!("{elapsed:.1}s"));
         });
         ui.ctx().request_repaint_after(Duration::from_millis(100));
     }
+}
+
+/// Lays out `left · right` around a fixed centre point, so a growing count
+/// extends leftward and never pushes the elapsed time around.
+fn stats_row(ui: &mut egui::Ui, left: &str, right: &str) {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let color = ui.visuals().weak_text_color();
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), font.size + 4.0), egui::Sense::hover());
+    let center = rect.center();
+    let painter = ui.painter();
+    painter.text(center - vec2(8.0, 0.0), Align2::RIGHT_CENTER, left, font.clone(), color);
+    painter.text(center, Align2::CENTER_CENTER, "·", font.clone(), color);
+    painter.text(center + vec2(8.0, 0.0), Align2::LEFT_CENTER, right, font, color);
 }
 
 fn group_digits(n: u64) -> String {
