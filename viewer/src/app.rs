@@ -176,8 +176,8 @@ fn treemap_view(ui: &mut egui::Ui, tree: &Tree, dir: usize, highlight: Option<us
 /// Directories are vivid and files softer, so structure stands out.
 fn tile_color(index: usize, kind: Kind) -> Color32 {
     let hue = (index as f32 * 0.618_034).fract();
-    let value_shift = if index % 2 == 0 { 0.0 } else { -0.12 };
-    let (saturation, value) = if kind == Kind::Dir { (0.68, 0.95) } else { (0.38, 0.88) };
+    let value_shift = if index % 2 == 0 { 0.0 } else { -0.14 };
+    let (saturation, value) = if kind == Kind::Dir { (0.85, 0.66) } else { (0.6, 0.5) };
     Hsva::new(hue, saturation, value + value_shift, 1.0).into()
 }
 
@@ -188,14 +188,14 @@ fn draw_label(painter: &Painter, tile: Rect, node: &Node) {
     let painter = painter.with_clip_rect(tile.shrink(3.0));
     let origin = tile.left_top() + vec2(6.0, 4.0);
     let name = if node.kind == Kind::Dir { format!("{}/", node.name) } else { node.name.clone() };
-    painter.text(origin, Align2::LEFT_TOP, name, FontId::proportional(13.0), Color32::from_black_alpha(220));
+    painter.text(origin, Align2::LEFT_TOP, name, FontId::proportional(13.0), Color32::from_white_alpha(240));
     if tile.height() >= 36.0 {
         painter.text(
             origin + vec2(0.0, 16.0),
             Align2::LEFT_TOP,
             human_size(node.size),
             FontId::proportional(11.0),
-            Color32::from_black_alpha(140),
+            Color32::from_white_alpha(170),
         );
     }
 }
