@@ -7,9 +7,10 @@ use std::sync::Mutex;
 use crate::output::Output;
 use crate::tree::{disk_size, Kind};
 
-/// Walks `path` without following symlinks, streaming each node to `out` as
-/// soon as its size is known. Entries that can't be read are reported on
-/// stderr and skipped.
+/// Walks `path`, streaming each node to `out` as
+/// soon as its size is known. Symlinks inside the tree are skipped: they take
+/// no space of their own. Entries that can't be read are reported on stderr
+/// and skipped.
 ///
 /// With `parallel`, subdirectories are scanned on the current rayon pool.
 pub fn scan<W: Write + Send>(path: &Path, parallel: bool, out: W) -> io::Result<W> {
@@ -46,7 +47,8 @@ struct Scanner<W> {
 impl<W: Write + Send> Scanner<W> {
     fn scan(&self, path: &Path) -> Scanned {
         let name = path.file_name().unwrap_or(path.as_os_str());
-        match fs::symlink_metadata(path) {
+        // Follows a symlink only for the root, since the user named it.
+        match fs::metadata(path) {
             Ok(meta) if meta.is_dir() => self.scan_dir(path, disk_size(&meta)),
             Ok(meta) => {
                 let size = self.size_of(&meta);
@@ -94,6 +96,7 @@ impl<W: Write + Send> Scanner<W> {
         let name = entry.file_name();
         match entry.metadata() {
             Ok(meta) if meta.is_dir() => return Some((entry.path(), disk_size(&meta))),
+            Ok(meta) if meta.is_symlink() => {}
             Ok(meta) => {
                 let size = self.size_of(&meta);
                 add(Scanned { line: self.out.leaf(Kind::from_metadata(&meta), size, &name), size });

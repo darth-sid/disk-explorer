@@ -44,13 +44,13 @@ doesn't grow with the size of the tree. A node's id is its 0-based line number.
 ```text
 f4096 tree.rs
 f4096 main.rs
-l0 lnk
+f4096 scan.rs
 d12288:1,1,1 src
 ```
 
 Each line is `<kind><size>[:<children>] <name>`:
 
-- `kind` is `f` file, `d` directory, `l` symlink or `o` other.
+- `kind` is `f` file, `d` directory or `o` other (sockets, devices, ...).
 - `size` is bytes allocated on disk; for directories it includes everything below.
 - `children` (directories only, possibly empty) lists child line numbers as
   gaps, newest first: the first is back from the directory's own line, each
@@ -60,7 +60,8 @@ Each line is `<kind><size>[:<children>] <name>`:
   and newline escaped as `\\` and `\n`. Full paths come from walking up parents.
 - Every child is written before its parent, so the scan root is the last line.
   Order is otherwise unspecified, and parallel scans interleave subtrees.
-- Symlinks are not followed.
+- Symlinks are skipped, since they take no space of their own. A symlink given
+  as the scan path is followed.
 - Hard-linked files are counted once; other links to the same file show size `0`. In parallel scans, which link gets the size can vary between runs.
 
 Decoding in Python:

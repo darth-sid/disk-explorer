@@ -4,16 +4,13 @@ use std::fs::Metadata;
 pub enum Kind {
     File,
     Dir,
-    Symlink,
     Other,
 }
 
 impl Kind {
     pub fn from_metadata(meta: &Metadata) -> Self {
         let ft = meta.file_type();
-        if ft.is_symlink() {
-            Kind::Symlink
-        } else if ft.is_dir() {
+        if ft.is_dir() {
             Kind::Dir
         } else if ft.is_file() {
             Kind::File
@@ -26,7 +23,6 @@ impl Kind {
         match self {
             Kind::File => 'f',
             Kind::Dir => 'd',
-            Kind::Symlink => 'l',
             Kind::Other => 'o',
         }
     }
