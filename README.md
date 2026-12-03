@@ -29,44 +29,55 @@ disk-explorer [PATH] [-o FILE] [-j N]
 Examples:
 
 ```sh
-disk-explorer                       # scan current directory, print JSON
-disk-explorer ~/Downloads -o dl.jsonl
-disk-explorer / -j 1 -o root.jsonl  # single-threaded
+disk-explorer                       # scan current directory, print to stdout
+disk-explorer ~/Downloads -o dl.txt
+disk-explorer / -j 1 -o root.txt    # single-threaded
 ```
 
 Unreadable entries are reported on stderr and skipped.
 
 ## Output
 
-[JSON Lines](https://jsonlines.org): one node per line. Nodes are streamed as
-the scan goes, so memory use doesn't grow with the size of the tree.
+One node per line, written as soon as the node's size is known, so memory use
+doesn't grow with the size of the tree. A node's id is its 0-based line number.
 
-```json
-{"id":1,"parent":0,"kind":"file","size":4096,"name":"main.rs"}
-{"id":2,"parent":0,"kind":"file","size":4096,"name":"scan.rs"}
-{"id":0,"parent":null,"kind":"dir","size":12288,"name":"src"}
+```text
+f4096 tree.rs
+f4096 main.rs
+l0 lnk
+d12288:1,1,1 src
 ```
 
-- `id` is unique per node; `parent` is the containing directory's `id`, or `null` for the scan root.
-- `kind` is `file`, `dir`, `symlink` or `other`.
+Each line is `<kind><size>[:<children>] <name>`:
+
+- `kind` is `f` file, `d` directory, `l` symlink or `o` other.
 - `size` is bytes allocated on disk; for directories it includes everything below.
-- `name` is the entry's own name; rebuild full paths by following `parent`.
-- Children are written before their parent, since a directory's size is only known once its contents are scanned. Line order is otherwise unspecified.
+- `children` (directories only, possibly empty) lists child line numbers as
+  gaps, newest first: the first is back from the directory's own line, each
+  later one back from the previous child. Above, `src` is line 3 and its
+  children are lines 2, 1 and 0.
+- `name` is the rest of the line: the entry's own name as raw bytes, with `\`
+  and newline escaped as `\\` and `\n`. Full paths come from walking up parents.
+- Every child is written before its parent, so the scan root is the last line.
+  Order is otherwise unspecified, and parallel scans interleave subtrees.
 - Symlinks are not followed.
 - Hard-linked files are counted once; other links to the same file show size `0`.
 
-Rebuilding the tree, e.g. in Python:
+Decoding in Python:
 
 ```python
-import json
-from collections import defaultdict
-
-nodes, children = {}, defaultdict(list)
-with open("out.jsonl") as f:
-    for line in f:
-        n = json.loads(line)
-        nodes[n["id"]] = n
-        children[n["parent"]].append(n["id"])
-
-root = nodes[children[None][0]]
+def decode(path):
+    """Returns nodes as (kind, size, name, child_line_numbers); the root is last."""
+    nodes = []
+    with open(path, "rb") as f:
+        for line_no, line in enumerate(f):
+            head, _, name = line.rstrip(b"\n").partition(b" ")
+            name = name.replace(b"\\\\", b"\0").replace(b"\\n", b"\n").replace(b"\0", b"\\")
+            size, _, gaps = head[1:].partition(b":")
+            children, prev = [], line_no
+            for gap in filter(None, gaps.split(b",")):
+                prev -= int(gap)
+                children.append(prev)
+            nodes.append((chr(head[0]), int(size), name, children))
+    return nodes
 ```

@@ -1,9 +1,6 @@
 use std::fs::Metadata;
 
-use serde::Serialize;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     File,
     Dir,
@@ -24,19 +21,15 @@ impl Kind {
             Kind::Other
         }
     }
-}
 
-/// One line of output. Lines are written children-first, since a directory's
-/// size is only known once everything under it has been scanned.
-#[derive(Debug, Serialize)]
-pub struct Record<'a> {
-    pub id: u64,
-    /// `None` only for the scan root.
-    pub parent: Option<u64>,
-    pub kind: Kind,
-    /// Bytes on disk, including all descendants for directories.
-    pub size: u64,
-    pub name: &'a str,
+    pub fn code(self) -> char {
+        match self {
+            Kind::File => 'f',
+            Kind::Dir => 'd',
+            Kind::Symlink => 'l',
+            Kind::Other => 'o',
+        }
+    }
 }
 
 /// Space actually allocated on disk, which is what matters for cleanup

@@ -1,3 +1,4 @@
+mod output;
 mod scan;
 mod tree;
 
@@ -7,7 +8,7 @@ use std::path::PathBuf;
 
 use clap::Parser;
 
-/// Walk a directory and write its on-disk sizes as JSON Lines, one node per line.
+/// Walk a directory and write the on-disk size of every node, one per line.
 #[derive(Parser)]
 #[command(version)]
 struct Args {
