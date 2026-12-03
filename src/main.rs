@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use clap::Parser;
 
-/// Walk a directory and write a JSON tree of on-disk sizes.
+/// Walk a directory and write its on-disk sizes as JSON Lines, one node per line.
 #[derive(Parser)]
 #[command(version)]
 struct Args {
@@ -15,7 +15,7 @@ struct Args {
     #[arg(default_value = ".")]
     path: PathBuf,
 
-    /// Write the JSON tree to this file instead of stdout.
+    /// Write output to this file instead of stdout.
     #[arg(short, long)]
     output: Option<PathBuf>,
 
@@ -26,22 +26,20 @@ struct Args {
 
 fn main() -> io::Result<()> {
     let args = Args::parse();
-    let root = if args.threads == 1 {
-        scan::scan(&args.path, false)
+    let sink: Box<dyn Write + Send> = match &args.output {
+        Some(path) => Box::new(File::create(path)?),
+        None => Box::new(io::stdout()),
+    };
+    let out = BufWriter::new(sink);
+
+    let mut out = if args.threads == 1 {
+        scan::scan(&args.path, false, out)?
     } else {
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(args.threads)
             .build()
             .map_err(io::Error::other)?;
-        pool.install(|| scan::scan(&args.path, true))
+        pool.install(|| scan::scan(&args.path, true, out))?
     };
-
-    let sink: Box<dyn Write> = match &args.output {
-        Some(path) => Box::new(File::create(path)?),
-        None => Box::new(io::stdout().lock()),
-    };
-    let mut out = BufWriter::new(sink);
-    serde_json::to_writer(&mut out, &root)?;
-    writeln!(out)?;
     out.flush()
 }

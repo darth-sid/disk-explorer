@@ -26,27 +26,17 @@ impl Kind {
     }
 }
 
+/// One line of output. Lines are written children-first, since a directory's
+/// size is only known once everything under it has been scanned.
 #[derive(Debug, Serialize)]
-pub struct Node {
-    pub name: String,
+pub struct Record<'a> {
+    pub id: u64,
+    /// `None` only for the scan root.
+    pub parent: Option<u64>,
     pub kind: Kind,
     /// Bytes on disk, including all descendants for directories.
     pub size: u64,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub children: Vec<Node>,
-}
-
-impl Node {
-    pub fn leaf(name: String, kind: Kind, size: u64) -> Self {
-        Node { name, kind, size, children: Vec::new() }
-    }
-
-    /// Builds a directory node, summing child sizes and ordering largest first.
-    pub fn dir(name: String, own_size: u64, mut children: Vec<Node>) -> Self {
-        children.sort_unstable_by(|a, b| b.size.cmp(&a.size).then_with(|| a.name.cmp(&b.name)));
-        let size = own_size + children.iter().map(|c| c.size).sum::<u64>();
-        Node { name, kind: Kind::Dir, size, children }
-    }
+    pub name: &'a str,
 }
 
 /// Space actually allocated on disk, which is what matters for cleanup
