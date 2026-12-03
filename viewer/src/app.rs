@@ -1,6 +1,6 @@
 use std::fs::File;
 use std::io::BufReader;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use disk_explorer::read::{self, Node, Tree};
 use disk_explorer::tree::Kind;
@@ -9,6 +9,7 @@ use egui::{
     Align, Align2, Color32, FontId, Key, Layout, Painter, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, vec2,
 };
 
+use crate::Source;
 use crate::treemap::squarify;
 
 pub struct Viewer {
@@ -31,9 +32,9 @@ impl Scan {
 }
 
 impl Viewer {
-    pub fn new(scan_file: Option<PathBuf>) -> Self {
+    pub fn new(source: Source) -> Self {
         let mut viewer = Viewer { scan: None, error: None };
-        if let Some(path) = scan_file {
+        if let Source::File(path) = source {
             viewer.open(&path);
         }
         viewer

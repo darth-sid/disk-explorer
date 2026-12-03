@@ -1,23 +1,11 @@
-mod app;
-mod fonts;
-mod treemap;
-
 use std::path::PathBuf;
 
-use app::Viewer;
+use disk_explorer_viewer::Source;
 
 fn main() -> eframe::Result {
-    let scan_file = std::env::args_os().nth(1).map(PathBuf::from);
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 700.0]),
-        ..Default::default()
+    let source = match std::env::args_os().nth(1) {
+        Some(path) => Source::File(PathBuf::from(path)),
+        None => Source::Nothing,
     };
-    eframe::run_native(
-        "disk-explorer",
-        options,
-        Box::new(|cc| {
-            fonts::install(&cc.egui_ctx);
-            Ok(Box::new(Viewer::new(scan_file)))
-        }),
-    )
+    disk_explorer_viewer::run(source)
 }
