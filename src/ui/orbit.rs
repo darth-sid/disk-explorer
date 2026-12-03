@@ -89,13 +89,27 @@ pub fn layout(tree: &Tree, dir: NodeId, bounds: Rect) -> Orbits {
 /// Clicking a directory opens it (an outer one opens both levels); clicking
 /// the centre or right-clicking goes up. Also returns the child under the
 /// pointer, or the child an outer body hangs off, for linking with the list.
-pub fn view(ui: &mut egui::Ui, tree: &Tree, dir: NodeId, highlight: Option<NodeId>) -> (Option<Nav>, Option<NodeId>) {
+///
+/// `arrival` runs from 0 to 1 just after `dir` is first shown; bodies drift
+/// out from the centre and fade in as it does.
+pub fn view(
+    ui: &mut egui::Ui,
+    tree: &Tree,
+    dir: NodeId,
+    highlight: Option<NodeId>,
+    arrival: f32,
+) -> (Option<Nav>, Option<NodeId>) {
     let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click());
-    let orbits = layout(tree, dir, response.rect.shrink(4.0));
+    let mut orbits = layout(tree, dir, response.rect.shrink(4.0));
+    let eased = 1.0 - (1.0 - arrival).powi(3);
+    if arrival < 1.0 {
+        emerge(&mut orbits, eased);
+        ui.ctx().request_repaint();
+    }
     let bodies = &orbits.bodies;
     let visuals = ui.visuals();
 
-    let ring_stroke = Stroke::new(1.0, visuals.weak_text_color().gamma_multiply(0.12));
+    let ring_stroke = Stroke::new(1.0, visuals.weak_text_color().gamma_multiply(0.12 * eased));
     for ring in orbits.rings {
         painter.circle_stroke(orbits.center, ring, ring_stroke);
     }
@@ -113,6 +127,11 @@ pub fn view(ui: &mut egui::Ui, tree: &Tree, dir: NodeId, highlight: Option<NodeI
         };
         colors.push(color);
     }
+    let colors: Vec<Color32> = bodies
+        .iter()
+        .zip(colors)
+        .map(|(body, color)| if body.depth == 0 { color } else { color.gamma_multiply(eased) })
+        .collect();
 
     for (body, &color) in bodies.iter().zip(&colors).skip(1) {
         let from = bodies[body.parent.unwrap()].center;
@@ -145,7 +164,9 @@ pub fn view(ui: &mut egui::Ui, tree: &Tree, dir: NodeId, highlight: Option<NodeI
         } else {
             painter.circle_filled(body.center, body.radius, color);
         }
-        draw_label(&painter, tree, body);
+        if body.depth == 0 || arrival > 0.7 {
+            draw_label(&painter, tree, body);
+        }
     }
 
     let (clicked, up) = (response.clicked(), response.secondary_clicked());
@@ -168,6 +189,18 @@ pub fn view(ui: &mut egui::Ui, tree: &Tree, dir: NodeId, highlight: Option<NodeI
         _ => None,
     };
     (nav, linked)
+}
+
+/// Pulls everything toward the centre and shrinks it, by `1 - eased`.
+fn emerge(orbits: &mut Orbits, eased: f32) {
+    let spread = 0.35 + 0.65 * eased;
+    for ring in &mut orbits.rings {
+        *ring *= spread;
+    }
+    for body in orbits.bodies.iter_mut().filter(|b| b.depth > 0) {
+        body.center = orbits.center + (body.center - orbits.center) * spread;
+        body.radius *= 0.5 + 0.5 * eased;
+    }
 }
 
 fn tooltip(tree: &Tree, dir: NodeId, body: &Body) -> String {

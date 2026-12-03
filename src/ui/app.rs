@@ -30,12 +30,15 @@ struct Scan {
     trail: Vec<NodeId>,
     /// Child under the pointer in either view, highlighted in both.
     hovered: Option<NodeId>,
+    /// What was last drawn and since when, to animate arriving at a new
+    /// directory or view however the user got there.
+    shown_since: Option<((NodeId, View), f64)>,
 }
 
 impl Scan {
     fn new(tree: Tree) -> Result<Self, String> {
         let root = tree.root().ok_or("nothing to show: everything is empty")?;
-        Ok(Scan { tree, trail: vec![root], hovered: None })
+        Ok(Scan { tree, trail: vec![root], hovered: None, shown_since: None })
     }
 
     fn current(&self) -> NodeId {
@@ -105,6 +108,12 @@ impl eframe::App for Viewer {
         };
 
         let current = scan.current();
+        let now = ui.input(|i| i.time);
+        let shown = (current, self.view);
+        if scan.shown_since.map(|(what, _)| what) != Some(shown) {
+            scan.shown_since = Some((shown, now));
+        }
+        let arrival = scan.shown_since.map_or(1.0, |(_, since)| ((now - since) / 0.35).min(1.0) as f32);
         let highlight = scan.hovered;
         let mut nav = ui.input(|i| i.key_pressed(Key::Backspace)).then_some(Nav::Up);
         let mut hovered = None;
@@ -117,7 +126,7 @@ impl eframe::App for Viewer {
         egui::CentralPanel::default().show(ui, |ui| {
             let (map_nav, map_hover) = match self.view {
                 View::Treemap => treemap_view(ui, &scan.tree, current, highlight),
-                View::Orbit => orbit::view(ui, &scan.tree, current, highlight),
+                View::Orbit => orbit::view(ui, &scan.tree, current, highlight, arrival),
             };
             nav = map_nav.or(nav.take());
             hovered = hovered.or(map_hover);
