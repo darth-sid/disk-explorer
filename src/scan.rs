@@ -8,8 +8,8 @@ use crate::output::Output;
 use crate::tree::{disk_size, Kind};
 
 /// Walks `path`, streaming each node to `out` as
-/// soon as its size is known. Symlinks inside the tree are skipped: they take
-/// no space of their own. Entries that can't be read are reported on stderr
+/// soon as its size is known. Symlinks and repeat links to an already-seen
+/// file are skipped: they take no space of their own. Entries that can't be read are reported on stderr
 /// and skipped.
 ///
 /// With `parallel`, subdirectories are scanned on the current rayon pool.
@@ -51,7 +51,7 @@ impl<W: Write + Send> Scanner<W> {
         match fs::metadata(path) {
             Ok(meta) if meta.is_dir() => self.scan_dir(path, disk_size(&meta)),
             Ok(meta) => {
-                let size = self.size_of(&meta);
+                let size = disk_size(&meta);
                 Scanned { line: self.out.leaf(Kind::from_metadata(&meta), size, name), size }
             }
             Err(e) => {
@@ -96,9 +96,9 @@ impl<W: Write + Send> Scanner<W> {
         let name = entry.file_name();
         match entry.metadata() {
             Ok(meta) if meta.is_dir() => return Some((entry.path(), disk_size(&meta))),
-            Ok(meta) if meta.is_symlink() => {}
+            Ok(meta) if meta.is_symlink() || self.is_repeat_hardlink(&meta) => {}
             Ok(meta) => {
-                let size = self.size_of(&meta);
+                let size = disk_size(&meta);
                 add(Scanned { line: self.out.leaf(Kind::from_metadata(&meta), size, &name), size });
             }
             Err(e) => {
@@ -107,10 +107,6 @@ impl<W: Write + Send> Scanner<W> {
             }
         }
         None
-    }
-
-    fn size_of(&self, meta: &Metadata) -> u64 {
-        if self.is_repeat_hardlink(meta) { 0 } else { disk_size(meta) }
     }
 
     #[cfg(unix)]

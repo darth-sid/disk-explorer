@@ -62,7 +62,8 @@ Each line is `<kind><size>[:<children>] <name>`:
   Order is otherwise unspecified, and parallel scans interleave subtrees.
 - Symlinks are skipped, since they take no space of their own. A symlink given
   as the scan path is followed.
-- Hard-linked files are counted once; other links to the same file show size `0`. In parallel scans, which link gets the size can vary between runs.
+- A hard-linked file appears once, under whichever link the scan reaches
+  first; in parallel scans that can vary between runs.
 
 Decoding in Python:
 
