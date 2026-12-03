@@ -39,7 +39,6 @@ pub fn disk_size(meta: &Metadata) -> u64 {
 
 pub type NodeId = u32;
 
-#[derive(Clone, Copy)]
 pub struct Node {
     pub kind: Kind,
     /// Bytes on disk, including all descendants for directories.
@@ -68,14 +67,6 @@ pub struct Tree {
     nodes: Vec<Node>,
     names: String,
     edges: Vec<NodeId>,
-}
-
-/// Lengths of a tree's buffers, for undoing later additions.
-#[derive(Clone, Copy, Default)]
-struct Mark {
-    nodes: usize,
-    names: usize,
-    edges: usize,
 }
 
 impl Tree {
@@ -113,22 +104,10 @@ impl Tree {
         self.push(Kind::Dir, size, name, &ids)
     }
 
-    fn mark(&self) -> Mark {
-        Mark { nodes: self.nodes.len(), names: self.names.len(), edges: self.edges.len() }
-    }
-
-    fn truncate(&mut self, mark: Mark) {
-        self.nodes.truncate(mark.nodes);
-        self.names.truncate(mark.names);
-        self.edges.truncate(mark.edges);
-    }
-
-    /// Appends what `other` has beyond this tree, which must be a prefix of it.
-    fn catch_up(&mut self, other: &Tree) {
-        let mark = self.mark();
-        self.nodes.extend_from_slice(&other.nodes[mark.nodes..]);
-        self.names.push_str(&other.names[mark.names..]);
-        self.edges.extend_from_slice(&other.edges[mark.edges..]);
+    fn clear(&mut self) {
+        self.nodes.clear();
+        self.names.clear();
+        self.edges.clear();
     }
 }
 
@@ -228,35 +207,12 @@ impl TreeBuilder {
         std::mem::take(&mut self.lock().tree)
     }
 
-    /// Brings `live` up to date: everything finished so far, plus each open
-    /// directory as a provisional node holding what it has found.
+    /// Replaces `live` with the top `LIVE_DEPTH` levels of the tree as it
+    /// stands, open directories included with what they've found so far.
     pub fn refresh(&self, live: &mut Live) {
         let state = self.lock();
-        live.tree.truncate(live.finished);
-        live.tree.catch_up(&state.tree);
-        live.finished = live.tree.mark();
-
-        // Deepest first, so each provisional node exists before its parent's.
-        let depth = |dir: OpenDir| std::iter::successors(Some(dir), |&d| state.open(d).parent).count();
-        let mut order: Vec<(usize, usize)> = (0..state.open.len())
-            .filter(|&slot| state.open[slot].is_some())
-            .map(|slot| (depth(OpenDir(slot)), slot))
-            .collect();
-        order.sort_unstable_by(|a, b| b.cmp(a));
-
-        live.root = if order.is_empty() { state.tree.root() } else { None };
-        let mut open_children: Vec<Vec<(u64, NodeId)>> = vec![Vec::new(); state.open.len()];
-        for (_, slot) in order {
-            let open = state.open(OpenDir(slot));
-            let mut children = std::mem::take(&mut open_children[slot]);
-            let size = open.size + children.iter().map(|&(size, _)| size).sum::<u64>();
-            children.extend_from_slice(&open.children);
-            let id = live.tree.push_dir(size, &open.name, children);
-            match open.parent {
-                Some(parent) => open_children[parent.0].push((size, id)),
-                None => live.root = Some(id),
-            }
-        }
+        live.tree.clear();
+        live.root = Snapshot::new(&state).copy_root(&mut live.tree);
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -264,13 +220,14 @@ impl TreeBuilder {
     }
 }
 
-/// A copy of a tree still being built, kept current by
-/// `TreeBuilder::refresh` copying only what's new. Ids of finished nodes stay
-/// valid across refreshes; those of open directories don't.
+/// Levels below the root a live snapshot holds: as many as any view draws.
+const LIVE_DEPTH: usize = 2;
+
+/// The top of a tree still being built, rebuilt by `TreeBuilder::refresh`.
+/// Its ids are its own and only last until the next refresh.
 #[derive(Default)]
 pub struct Live {
     tree: Tree,
-    finished: Mark,
     root: Option<NodeId>,
 }
 
@@ -281,6 +238,95 @@ impl Live {
 
     pub fn root(&self) -> Option<NodeId> {
         self.root
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Source {
+    Finished(NodeId),
+    /// Slot of an open directory.
+    Open(usize),
+}
+
+/// Reads finished and open directories alike, for copying the top of the
+/// tree into a `Live`.
+struct Snapshot<'a> {
+    state: &'a State,
+    root: Option<Source>,
+    /// Open subdirectories of each open slot.
+    open_kids: Vec<Vec<usize>>,
+    /// Each open slot's size including its open subdirectories.
+    totals: Vec<u64>,
+}
+
+impl<'a> Snapshot<'a> {
+    fn new(state: &'a State) -> Self {
+        let mut open_kids = vec![Vec::new(); state.open.len()];
+        let mut open_root = None;
+        for (slot, open) in state.open.iter().enumerate() {
+            match open.as_ref().map(|o| o.parent) {
+                Some(Some(parent)) => open_kids[parent.0].push(slot),
+                Some(None) => open_root = Some(slot),
+                None => {}
+            }
+        }
+        let mut snapshot = Snapshot { state, root: None, open_kids, totals: vec![0; state.open.len()] };
+        snapshot.root = match open_root {
+            Some(slot) => {
+                snapshot.total(slot);
+                Some(Source::Open(slot))
+            }
+            // The root is opened before anything is added and closed last.
+            None => state.tree.root().map(Source::Finished),
+        };
+        snapshot
+    }
+
+    fn total(&mut self, slot: usize) -> u64 {
+        let kids = std::mem::take(&mut self.open_kids[slot]);
+        let total = self.state.open(OpenDir(slot)).size + kids.iter().map(|&kid| self.total(kid)).sum::<u64>();
+        self.open_kids[slot] = kids;
+        self.totals[slot] = total;
+        total
+    }
+
+    fn copy_root(&self, out: &mut Tree) -> Option<NodeId> {
+        self.root.map(|root| self.copy(root, LIVE_DEPTH, out))
+    }
+
+    fn copy(&self, source: Source, depth: usize, out: &mut Tree) -> NodeId {
+        let tree = &self.state.tree;
+        let children = |depth| {
+            let mut children: Vec<Source> = Vec::new();
+            if depth > 0 {
+                match source {
+                    Source::Finished(id) => children.extend(tree.children(id).iter().map(|&c| Source::Finished(c))),
+                    Source::Open(slot) => {
+                        let open = self.state.open(OpenDir(slot));
+                        children.extend(open.children.iter().map(|&(_, c)| Source::Finished(c)));
+                        children.extend(self.open_kids[slot].iter().map(|&kid| Source::Open(kid)));
+                    }
+                }
+            }
+            children
+        };
+        let copied: Vec<(u64, NodeId)> =
+            children(depth).into_iter().map(|c| (self.size(c), self.copy(c, depth - 1, out))).collect();
+        match source {
+            Source::Finished(id) if tree.node(id).kind != Kind::Dir => {
+                let node = tree.node(id);
+                out.push(node.kind, node.size, tree.name(id), &[])
+            }
+            Source::Finished(id) => out.push_dir(tree.node(id).size, tree.name(id), copied),
+            Source::Open(slot) => out.push_dir(self.totals[slot], &self.state.open(OpenDir(slot)).name, copied),
+        }
+    }
+
+    fn size(&self, source: Source) -> u64 {
+        match source {
+            Source::Finished(id) => self.state.tree.node(id).size,
+            Source::Open(slot) => self.totals[slot],
+        }
     }
 }
 
@@ -353,12 +399,35 @@ mod tests {
         assert_eq!(live.tree().node(top).size, 148);
         assert_eq!(names(&live, top), ["d", "sub", "a"]);
 
+        let sub_files = live.tree().children(live.tree().children(top)[1]);
+        assert_eq!(sub_files.len(), 2, "open and closed directories both show their contents");
+
         builder.close_dir(root);
         builder.refresh(&mut live);
-        let finished = builder.finish();
         let top = live.root().unwrap();
-        assert_eq!(top, finished.root().unwrap());
         assert_eq!(live.tree().node(top).size, 148);
         assert_eq!(names(&live, top), ["d", "sub", "a"]);
+    }
+
+    #[test]
+    fn live_view_stops_below_what_views_draw() {
+        let builder = TreeBuilder::default();
+        let mut dirs = vec![builder.open_dir(None, 1, name("root"))];
+        for depth in 1..=LIVE_DEPTH + 2 {
+            let parent = *dirs.last().unwrap();
+            dirs.push(builder.open_dir(Some(parent), 1, name(&format!("d{depth}"))));
+        }
+        builder.close_dir(dirs.pop().unwrap());
+        let mut live = Live::default();
+        builder.refresh(&mut live);
+
+        let tree = live.tree();
+        let mut id = live.root().unwrap();
+        assert_eq!(tree.node(id).size, LIVE_DEPTH as u64 + 3);
+        for _ in 0..LIVE_DEPTH {
+            id = tree.children(id)[0];
+        }
+        assert!(tree.children(id).is_empty());
+        assert_eq!(tree.node(id).size, 3, "sizes still count everything below");
     }
 }
