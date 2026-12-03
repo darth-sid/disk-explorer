@@ -1,10 +1,8 @@
 use std::collections::HashSet;
-use std::fs::{self, Metadata};
+use std::fs::{self, DirEntry, Metadata};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-
-use rayon::prelude::*;
 
 use crate::output::Output;
 use crate::tree::{disk_size, Kind};
@@ -13,7 +11,7 @@ use crate::tree::{disk_size, Kind};
 /// soon as its size is known. Entries that can't be read are reported on
 /// stderr and skipped.
 ///
-/// With `parallel`, sibling entries are scanned on the current rayon pool.
+/// With `parallel`, subdirectories are scanned on the current rayon pool.
 pub fn scan<W: Write + Send>(path: &Path, parallel: bool, out: W) -> io::Result<W> {
     let scanner = Scanner { parallel, seen_links: Mutex::new(HashSet::new()), out: Output::new(out) };
     scanner.scan(path);
@@ -23,6 +21,18 @@ pub fn scan<W: Write + Send>(path: &Path, parallel: bool, out: W) -> io::Result<
 struct Scanned {
     line: u64,
     size: u64,
+}
+
+struct Children {
+    size: u64,
+    lines: Vec<u64>,
+}
+
+impl Children {
+    fn add(&mut self, child: Scanned) {
+        self.size += child.size;
+        self.lines.push(child.line);
+    }
 }
 
 struct Scanner<W> {
@@ -36,30 +46,64 @@ struct Scanner<W> {
 impl<W: Write + Send> Scanner<W> {
     fn scan(&self, path: &Path) -> Scanned {
         let name = path.file_name().unwrap_or(path.as_os_str());
-        let meta = match fs::symlink_metadata(path) {
-            Ok(m) => m,
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_dir() => self.scan_dir(path, disk_size(&meta)),
+            Ok(meta) => {
+                let size = self.size_of(&meta);
+                Scanned { line: self.out.leaf(Kind::from_metadata(&meta), size, name), size }
+            }
             Err(e) => {
                 eprintln!("warning: {}: {e}", path.display());
-                return Scanned { line: self.out.leaf(Kind::Other, 0, name), size: 0 };
+                Scanned { line: self.out.leaf(Kind::Other, 0, name), size: 0 }
             }
-        };
+        }
+    }
 
-        let kind = Kind::from_metadata(&meta);
-        if kind != Kind::Dir {
-            let size = self.size_of(&meta);
-            return Scanned { line: self.out.leaf(kind, size, name), size };
+    /// Reads entries one at a time, writing non-directories immediately, so
+    /// a directory only holds a line number per child while it's open.
+    /// Subdirectories are scanned in place, or handed to the rayon pool when
+    /// parallel; either way they report back through `children`.
+    fn scan_dir(&self, path: &Path, own_size: u64) -> Scanned {
+        let children = Mutex::new(Children { size: own_size, lines: Vec::new() });
+        let add = |c: Scanned| children.lock().unwrap().add(c);
+
+        if self.parallel {
+            rayon::scope(|s| {
+                for entry in entries(path) {
+                    if let Some((subdir, size)) = self.visit(entry, &add) {
+                        s.spawn(move |_| add(self.scan_dir(&subdir, size)));
+                    }
+                }
+            });
+        } else {
+            for entry in entries(path) {
+                if let Some((subdir, size)) = self.visit(entry, &add) {
+                    add(self.scan_dir(&subdir, size));
+                }
+            }
         }
 
-        let entries = read_entries(path);
-        let children: Vec<Scanned> = if self.parallel {
-            entries.par_iter().map(|p| self.scan(p)).collect()
-        } else {
-            entries.iter().map(|p| self.scan(p)).collect()
-        };
-
-        let size = disk_size(&meta) + children.iter().map(|c| c.size).sum::<u64>();
-        let lines = children.iter().map(|c| c.line).collect();
+        let Children { size, lines } = children.into_inner().unwrap();
+        let name = path.file_name().unwrap_or(path.as_os_str());
         Scanned { line: self.out.dir(size, lines, name), size }
+    }
+
+    /// Writes a non-directory entry and reports it via `add`; returns the
+    /// path and own size of a directory entry for the caller to scan.
+    fn visit(&self, entry: DirEntry, add: &impl Fn(Scanned)) -> Option<(PathBuf, u64)> {
+        let name = entry.file_name();
+        match entry.metadata() {
+            Ok(meta) if meta.is_dir() => return Some((entry.path(), disk_size(&meta))),
+            Ok(meta) => {
+                let size = self.size_of(&meta);
+                add(Scanned { line: self.out.leaf(Kind::from_metadata(&meta), size, &name), size });
+            }
+            Err(e) => {
+                eprintln!("warning: {}: {e}", entry.path().display());
+                add(Scanned { line: self.out.leaf(Kind::Other, 0, &name), size: 0 });
+            }
+        }
+        None
     }
 
     fn size_of(&self, meta: &Metadata) -> u64 {
@@ -81,21 +125,11 @@ impl<W: Write + Send> Scanner<W> {
     }
 }
 
-fn read_entries(dir: &Path) -> Vec<PathBuf> {
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(e) => {
-            eprintln!("warning: {}: {e}", dir.display());
-            return Vec::new();
-        }
-    };
-    entries
-        .filter_map(|entry| match entry {
-            Ok(entry) => Some(entry.path()),
-            Err(e) => {
-                eprintln!("warning: {}: {e}", dir.display());
-                None
-            }
-        })
-        .collect()
+fn entries(dir: &Path) -> impl Iterator<Item = DirEntry> {
+    let entries = fs::read_dir(dir)
+        .inspect_err(|e| eprintln!("warning: {}: {e}", dir.display()))
+        .ok();
+    entries.into_iter().flatten().filter_map(move |entry| {
+        entry.inspect_err(|e| eprintln!("warning: {}: {e}", dir.display())).ok()
+    })
 }
