@@ -7,8 +7,7 @@ use egui::{
 
 use super::scanning::Scanning;
 use super::treemap::squarify;
-use crate::read::{Node, Tree};
-use crate::tree::Kind;
+use crate::tree::{Kind, NodeId, Tree};
 
 pub struct Viewer {
     scan: Option<Scan>,
@@ -19,9 +18,9 @@ pub struct Viewer {
 struct Scan {
     tree: Tree,
     /// Path from the root to the directory being viewed.
-    trail: Vec<usize>,
+    trail: Vec<NodeId>,
     /// Child under the pointer in either view, highlighted in both.
-    hovered: Option<usize>,
+    hovered: Option<NodeId>,
 }
 
 impl Scan {
@@ -30,7 +29,7 @@ impl Scan {
         Ok(Scan { tree, trail: vec![root], hovered: None })
     }
 
-    fn current(&self) -> usize {
+    fn current(&self) -> NodeId {
         *self.trail.last().unwrap()
     }
 }
@@ -128,7 +127,7 @@ impl eframe::App for Viewer {
 }
 
 enum Nav {
-    Open(usize),
+    Open(NodeId),
     Up,
 }
 
@@ -141,20 +140,25 @@ fn empty_state(ui: &mut egui::Ui) {
 
 /// Draws `dir`'s children as a treemap. Clicking a directory opens it;
 /// right-clicking goes up a level. Also returns the child under the pointer.
-fn treemap_view(ui: &mut egui::Ui, tree: &Tree, dir: usize, highlight: Option<usize>) -> (Option<Nav>, Option<usize>) {
+fn treemap_view(
+    ui: &mut egui::Ui,
+    tree: &Tree,
+    dir: NodeId,
+    highlight: Option<NodeId>,
+) -> (Option<Nav>, Option<NodeId>) {
     let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click());
-    let parent = &tree.nodes[dir];
-    let sizes: Vec<u64> = parent.children.iter().map(|&c| tree.nodes[c].size).collect();
+    let children = tree.children(dir);
+    let sizes: Vec<u64> = children.iter().map(|&c| tree.node(c).size).collect();
     let rects = squarify(&sizes, response.rect.shrink(2.0));
 
     let pointer = response.hover_pos();
     let mut hovered = None;
-    for (index, (&child, &rect)) in parent.children.iter().zip(&rects).enumerate() {
+    for (index, (&child, &rect)) in children.iter().zip(&rects).enumerate() {
         // Children are largest first, so everything after this is too small to see.
         if rect.area() < 1.0 {
             break;
         }
-        let node = &tree.nodes[child];
+        let node = tree.node(child);
         let under_pointer = pointer.is_some_and(|p| rect.contains(p));
         if under_pointer {
             hovered = Some(child);
@@ -168,20 +172,20 @@ fn treemap_view(ui: &mut egui::Ui, tree: &Tree, dir: usize, highlight: Option<us
         } else {
             painter.rect_filled(tile, 3.0, fill);
         }
-        draw_label(&painter, tile, node);
+        draw_label(&painter, tile, &display_name(tree, child), node.size);
     }
 
     let (clicked, up) = (response.clicked(), response.secondary_clicked());
     if let Some(child) = hovered {
-        let node = &tree.nodes[child];
-        let share = 100.0 * node.size as f64 / parent.size.max(1) as f64;
-        response.on_hover_text_at_pointer(format!("{}\n{}  ·  {share:.1}%", node.name, human_size(node.size)));
+        let size = tree.node(child).size;
+        let share = 100.0 * size as f64 / tree.node(dir).size.max(1) as f64;
+        response.on_hover_text_at_pointer(format!("{}\n{}  ·  {share:.1}%", tree.name(child), human_size(size)));
     }
 
     let nav = if up {
         Some(Nav::Up)
     } else {
-        hovered.filter(|&c| clicked && tree.nodes[c].kind == Kind::Dir).map(Nav::Open)
+        hovered.filter(|&c| clicked && tree.node(c).kind == Kind::Dir).map(Nav::Open)
     };
     (nav, hovered)
 }
@@ -196,19 +200,23 @@ fn tile_color(index: usize, kind: Kind) -> Color32 {
     Hsva::new(hue, saturation, value + value_shift, 1.0).into()
 }
 
-fn draw_label(painter: &Painter, tile: Rect, node: &Node) {
+fn display_name(tree: &Tree, id: NodeId) -> String {
+    let name = tree.name(id);
+    if tree.node(id).kind == Kind::Dir { format!("{name}/") } else { name.to_owned() }
+}
+
+fn draw_label(painter: &Painter, tile: Rect, name: &str, size: u64) {
     if tile.width() < 44.0 || tile.height() < 18.0 {
         return;
     }
     let painter = painter.with_clip_rect(tile.shrink(3.0));
     let origin = tile.left_top() + vec2(6.0, 4.0);
-    let name = if node.kind == Kind::Dir { format!("{}/", node.name) } else { node.name.clone() };
     painter.text(origin, Align2::LEFT_TOP, name, FontId::proportional(13.0), Color32::from_white_alpha(240));
     if tile.height() >= 36.0 {
         painter.text(
             origin + vec2(0.0, 16.0),
             Align2::LEFT_TOP,
-            human_size(node.size),
+            human_size(size),
             FontId::proportional(11.0),
             Color32::from_white_alpha(170),
         );
@@ -223,7 +231,7 @@ fn breadcrumb(ui: &mut egui::Ui, scan: &mut Scan) {
             if depth > 0 {
                 ui.label(RichText::new("›").weak());
             }
-            let mut text = RichText::new(&scan.tree.nodes[node].name).size(14.0);
+            let mut text = RichText::new(scan.tree.name(node)).size(14.0);
             if depth == last {
                 text = text.strong();
             }
@@ -232,7 +240,7 @@ fn breadcrumb(ui: &mut egui::Ui, scan: &mut Scan) {
             }
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let size = scan.tree.nodes[scan.current()].size;
+            let size = scan.tree.node(scan.current()).size;
             ui.label(RichText::new(human_size(size)).size(15.0).strong());
         });
     });
@@ -243,16 +251,22 @@ fn breadcrumb(ui: &mut egui::Ui, scan: &mut Scan) {
 
 /// Lists `dir`'s children largest first. Returns a subdirectory the user
 /// opened and the child under the pointer.
-fn children_list(ui: &mut egui::Ui, tree: &Tree, dir: usize, highlight: Option<usize>) -> (Option<usize>, Option<usize>) {
-    let parent = &tree.nodes[dir];
+fn children_list(
+    ui: &mut egui::Ui,
+    tree: &Tree,
+    dir: NodeId,
+    highlight: Option<NodeId>,
+) -> (Option<NodeId>, Option<NodeId>) {
+    let parent_size = tree.node(dir).size;
+    let children = tree.children(dir);
     let (mut opened, mut hovered) = (None, None);
     let row_height = 30.0;
     let visuals = ui.visuals().clone();
 
-    ScrollArea::vertical().auto_shrink(false).show_rows(ui, row_height, parent.children.len(), |ui, rows| {
+    ScrollArea::vertical().auto_shrink(false).show_rows(ui, row_height, children.len(), |ui, rows| {
         for index in rows {
-            let child = parent.children[index];
-            let node = &tree.nodes[child];
+            let child = children[index];
+            let node = tree.node(child);
             let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), row_height), Sense::click());
             let painter = ui.painter_at(rect);
 
@@ -267,7 +281,7 @@ fn children_list(ui: &mut egui::Ui, tree: &Tree, dir: usize, highlight: Option<u
             painter.rect_filled(swatch, 2.0, color);
 
             let size_text = human_size(node.size);
-            let share = node.size as f32 / parent.size.max(1) as f32;
+            let share = node.size as f32 / parent_size.max(1) as f32;
             painter.text(
                 rect.right_center() + vec2(-10.0, -2.0),
                 Align2::RIGHT_CENTER,
@@ -283,7 +297,7 @@ fn children_list(ui: &mut egui::Ui, tree: &Tree, dir: usize, highlight: Option<u
                 visuals.weak_text_color(),
             );
 
-            let name = if node.kind == Kind::Dir { format!("{}/", node.name) } else { node.name.clone() };
+            let name = display_name(tree, child);
             let name_area = Rect::from_min_max(rect.min, rect.max - vec2(120.0, 0.0));
             ui.painter_at(name_area).text(
                 rect.left_center() + vec2(28.0, -2.0),
