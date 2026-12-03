@@ -1,4 +1,5 @@
 mod app;
+mod fonts;
 mod treemap;
 
 use std::path::PathBuf;
@@ -14,6 +15,9 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "disk-explorer",
         options,
-        Box::new(|_cc| Ok(Box::new(Viewer::new(scan_file)))),
+        Box::new(|cc| {
+            fonts::install(&cc.egui_ctx);
+            Ok(Box::new(Viewer::new(scan_file)))
+        }),
     )
 }

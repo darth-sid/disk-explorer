@@ -171,12 +171,14 @@ fn treemap_view(ui: &mut egui::Ui, tree: &Tree, dir: usize, highlight: Option<us
     (nav, hovered)
 }
 
-/// Distinct hues for neighbouring entries (golden-ratio spacing); directories
-/// are saturated, files muted, so structure stands out.
+/// Distinct hues for neighbouring entries (golden-ratio spacing), with
+/// alternating brightness so adjacent tiles separate even at similar hues.
+/// Directories are vivid and files softer, so structure stands out.
 fn tile_color(index: usize, kind: Kind) -> Color32 {
     let hue = (index as f32 * 0.618_034).fract();
-    let (saturation, value) = if kind == Kind::Dir { (0.45, 0.82) } else { (0.18, 0.74) };
-    Hsva::new(hue, saturation, value, 1.0).into()
+    let value_shift = if index % 2 == 0 { 0.0 } else { -0.12 };
+    let (saturation, value) = if kind == Kind::Dir { (0.68, 0.95) } else { (0.38, 0.88) };
+    Hsva::new(hue, saturation, value + value_shift, 1.0).into()
 }
 
 fn draw_label(painter: &Painter, tile: Rect, node: &Node) {
