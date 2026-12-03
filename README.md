@@ -61,7 +61,7 @@ Each line is `<kind><size>[:<children>] <name>`:
 - Every child is written before its parent, so the scan root is the last line.
   Order is otherwise unspecified, and parallel scans interleave subtrees.
 - Symlinks are not followed.
-- Hard-linked files are counted once; other links to the same file show size `0`.
+- Hard-linked files are counted once; other links to the same file show size `0`. In parallel scans, which link gets the size can vary between runs.
 
 Decoding in Python:
 
