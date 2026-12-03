@@ -1,4 +1,5 @@
 mod app;
+mod treemap;
 
 use std::path::PathBuf;
 

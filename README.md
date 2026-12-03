@@ -36,6 +36,19 @@ disk-explorer / -j 1 -o root.txt    # single-threaded
 
 Unreadable entries are reported on stderr and skipped.
 
+## Viewer
+
+A desktop app that shows a scan as a treemap, with the current directory's
+contents listed by size alongside.
+
+```sh
+disk-explorer ~ -o home.txt
+cargo run --release -p disk-explorer-viewer -- home.txt
+```
+
+You can also drop a scan file onto the window. Click a directory tile or list
+entry to open it; right-click, Backspace or the breadcrumb goes back up.
+
 ## Output
 
 One node per line, written as soon as the node's size is known, so memory use
