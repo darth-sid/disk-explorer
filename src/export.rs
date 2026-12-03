@@ -73,9 +73,10 @@ mod tests {
     #[test]
     fn writes_nested_tree() {
         let builder = TreeBuilder::default();
-        let a = builder.leaf(Kind::File, 100, OsStr::new("a"));
-        let b = builder.leaf(Kind::File, 300, OsStr::new("say \"hi\"\n\\\t"));
-        builder.dir(400, vec![(100, a), (300, b)], OsStr::new("root"));
+        let root = builder.open_dir(None, 0, OsStr::new("root"));
+        builder.leaf(Some(root), Kind::File, 100, OsStr::new("a"));
+        builder.leaf(Some(root), Kind::File, 300, OsStr::new("say \"hi\"\n\\\t"));
+        builder.close_dir(root);
 
         assert_eq!(
             json(&builder.finish()),

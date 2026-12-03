@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::tree::{NodeId, TreeBuilder, disk_size, Kind};
+use crate::tree::{Kind, OpenDir, TreeBuilder, disk_size};
 
 /// Walks `path`, adding each node to `out` as soon as its size is known.
 /// Only nodes that take space are added: symlinks, repeat links to an
@@ -27,25 +27,6 @@ pub fn scan(path: &Path, parallel: bool, out: &TreeBuilder) {
     }
 }
 
-struct Scanned {
-    id: NodeId,
-    size: u64,
-}
-
-struct Children {
-    size: u64,
-    /// (size, id) of each child, so the builder can order them without
-    /// looking sizes up.
-    entries: Vec<(u64, NodeId)>,
-}
-
-impl Children {
-    fn add(&mut self, child: Scanned) {
-        self.size += child.size;
-        self.entries.push((child.size, child.id));
-    }
-}
-
 struct Scanner<'a> {
     parallel: bool,
     /// (device, inode) of multiply-linked files already counted, so deleting
@@ -59,13 +40,8 @@ impl Scanner<'_> {
     fn scan(&self, path: &Path) {
         // Follows a symlink only for the root, since the user named it.
         match fs::metadata(path) {
-            Ok(meta) if meta.is_dir() => {
-                self.scan_dir(path, disk_size(&meta));
-            }
-            Ok(meta) => {
-                let name = path.file_name().unwrap_or(path.as_os_str());
-                self.leaf(&meta, name);
-            }
+            Ok(meta) if meta.is_dir() => self.scan_dir(path, disk_size(&meta), None),
+            Ok(meta) => self.leaf(None, &meta, path.file_name().unwrap_or(path.as_os_str())),
             Err(e) => self.warn(path, &e),
         }
     }
@@ -79,59 +55,46 @@ impl Scanner<'_> {
     }
 
     /// Reads entries one at a time, adding non-directories immediately, so
-    /// a directory only holds a (size, id) pair per child while it's open.
+    /// only a (size, id) pair per child is held while a directory is open.
     /// Subdirectories are scanned in place, or handed to the rayon pool when
-    /// parallel; either way they report back through `children`.
-    fn scan_dir(&self, path: &Path, own_size: u64) -> Option<Scanned> {
-        let children = Mutex::new(Children { size: own_size, entries: Vec::new() });
-        let add = |c: Option<Scanned>| {
-            if let Some(c) = c {
-                children.lock().unwrap().add(c);
-            }
-        };
-
+    /// parallel.
+    fn scan_dir(&self, path: &Path, own_size: u64, parent: Option<OpenDir>) {
+        let dir = self.out.open_dir(parent, own_size, path.file_name().unwrap_or(path.as_os_str()));
         if self.parallel {
             rayon::scope(|s| {
                 for entry in self.entries(path) {
-                    if let Some((subdir, size)) = self.visit(entry, &add) {
-                        s.spawn(move |_| add(self.scan_dir(&subdir, size)));
+                    if let Some((subdir, size)) = self.visit(entry, dir) {
+                        s.spawn(move |_| self.scan_dir(&subdir, size, Some(dir)));
                     }
                 }
             });
         } else {
             for entry in self.entries(path) {
-                if let Some((subdir, size)) = self.visit(entry, &add) {
-                    add(self.scan_dir(&subdir, size));
+                if let Some((subdir, size)) = self.visit(entry, dir) {
+                    self.scan_dir(&subdir, size, Some(dir));
                 }
             }
         }
-
-        let Children { size, entries } = children.into_inner().unwrap();
-        if size == 0 {
-            return None;
-        }
-        let name = path.file_name().unwrap_or(path.as_os_str());
-        Some(Scanned { id: self.out.dir(size, entries, name), size })
+        self.out.close_dir(dir);
     }
 
-    /// Adds a non-directory entry and reports it via `add`; returns the
-    /// path and own size of a directory entry for the caller to scan.
-    fn visit(&self, entry: DirEntry, add: &impl Fn(Option<Scanned>)) -> Option<(PathBuf, u64)> {
+    /// Adds a non-directory entry to `dir`; returns the path and own size of
+    /// a directory entry for the caller to scan.
+    fn visit(&self, entry: DirEntry, dir: OpenDir) -> Option<(PathBuf, u64)> {
         match entry.metadata() {
             Ok(meta) if meta.is_dir() => return Some((entry.path(), disk_size(&meta))),
             Ok(meta) if meta.is_symlink() || self.is_repeat_hardlink(&meta) => {}
-            Ok(meta) => add(self.leaf(&meta, &entry.file_name())),
+            Ok(meta) => self.leaf(Some(dir), &meta, &entry.file_name()),
             Err(e) => self.warn(&entry.path(), &e),
         }
         None
     }
 
-    fn leaf(&self, meta: &Metadata, name: &OsStr) -> Option<Scanned> {
+    fn leaf(&self, parent: Option<OpenDir>, meta: &Metadata, name: &OsStr) {
         let size = disk_size(meta);
-        if size == 0 {
-            return None;
+        if size > 0 {
+            self.out.leaf(parent, Kind::from_metadata(meta), size, name);
         }
-        Some(Scanned { id: self.out.leaf(Kind::from_metadata(meta), size, name), size })
     }
 
     fn entries<'s>(&'s self, dir: &'s Path) -> impl Iterator<Item = DirEntry> + 's {

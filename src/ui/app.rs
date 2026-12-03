@@ -9,7 +9,7 @@ use egui::{
 };
 
 use super::orbit;
-use super::scanning::Scanning;
+use super::scanning::{Scanning, group_digits};
 use super::treemap::squarify;
 use crate::tree::{Kind, NodeId, Tree};
 
@@ -91,7 +91,7 @@ impl eframe::App for Viewer {
             self.start_scan(&path, ui.ctx());
         }
 
-        if let Some(scanning) = &self.scanning {
+        if let Some(scanning) = &mut self.scanning {
             match scanning.poll() {
                 Some(tree) => {
                     let root = scanning.root().to_owned();
@@ -99,7 +99,7 @@ impl eframe::App for Viewer {
                     self.show(tree, &root);
                 }
                 None => {
-                    egui::CentralPanel::default().show(ui, |ui| scanning.progress_ui(ui));
+                    scanning_ui(ui, scanning, &mut self.view);
                     return;
                 }
             }
@@ -211,6 +211,54 @@ fn reveal(path: &Path) -> io::Result<()> {
     // Reap the opener once it exits rather than leaving a zombie behind.
     thread::spawn(move || child.wait());
     Ok(())
+}
+
+/// The tree as scanned so far, in whichever view is selected. Folders still
+/// being scanned show what they've found; the view only responds to hover,
+/// since their ids change on every refresh.
+fn scanning_ui(ui: &mut egui::Ui, scanning: &mut Scanning, view: &mut View) {
+    let (entries, elapsed) = scanning.progress();
+    let root = scanning.root().to_owned();
+    let live = scanning.live();
+    let (tree, top) = (live.tree(), live.root());
+
+    egui::Panel::top("top").show(ui, |ui| {
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(RichText::new(format!("Scanning {}", root.display())).size(14.0));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if let Some(top) = top {
+                    ui.label(RichText::new(human_size(tree.node(top).size)).size(15.0).strong());
+                    ui.add_space(12.0);
+                }
+                ui.selectable_value(view, View::Orbit, "Orbit");
+                ui.selectable_value(view, View::Treemap, "Treemap");
+                ui.add_space(12.0);
+                // Right to left, so the growing count extends away from the time.
+                ui.label(RichText::new(format!("{elapsed:.1}s")).weak());
+                ui.label(RichText::new("·").weak());
+                ui.label(RichText::new(format!("{} entries", group_digits(entries))).weak());
+            });
+        });
+        ui.add_space(4.0);
+    });
+
+    let Some(top) = top else {
+        egui::CentralPanel::default().show(ui, |ui| scanning.progress_ui(ui));
+        return;
+    };
+    let mut hovered = None;
+    egui::Panel::right("list").resizable(true).default_size(360.0).show(ui, |ui| {
+        hovered = children_list(ui, tree, top, None).1;
+    });
+    egui::CentralPanel::default().show(ui, |ui| {
+        match *view {
+            View::Treemap => treemap_view(ui, tree, top, hovered),
+            View::Orbit => orbit::view(ui, tree, top, hovered, 1.0),
+        };
+    });
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
 }
 
 fn empty_state(ui: &mut egui::Ui) {
@@ -433,10 +481,13 @@ mod tests {
     #[test]
     fn path_of_follows_trail_then_given_entries() {
         let b = TreeBuilder::default();
-        let file = b.leaf(Kind::File, 10, OsStr::new("notes.txt"));
-        let inner = b.dir(10, vec![(10, file)], OsStr::new("inner"));
-        let sub = b.dir(10, vec![(10, inner)], OsStr::new("sub"));
-        b.dir(10, vec![(10, sub)], OsStr::new("scanned"));
+        let root = b.open_dir(None, 0, OsStr::new("scanned"));
+        let sub = b.open_dir(Some(root), 0, OsStr::new("sub"));
+        let inner = b.open_dir(Some(sub), 0, OsStr::new("inner"));
+        let file = b.leaf(Some(inner), Kind::File, 10, OsStr::new("notes.txt"));
+        let inner = b.close_dir(inner).unwrap();
+        let sub = b.close_dir(sub).unwrap();
+        b.close_dir(root);
 
         let mut scan = Scan::new(b.finish(), PathBuf::from("/data/scanned")).unwrap();
         assert_eq!(scan.path_of(&[sub, inner, file]), Path::new("/data/scanned/sub/inner/notes.txt"));

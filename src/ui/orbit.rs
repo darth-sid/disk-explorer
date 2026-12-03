@@ -335,16 +335,16 @@ mod tests {
     /// root with `n` files of decreasing size and one subdirectory of 15 files.
     fn sample(n: u64) -> Tree {
         let b = TreeBuilder::default();
-        let mut children = Vec::new();
-        let mut total = 0;
+        let root = b.open_dir(None, 0, OsStr::new("root"));
         for i in 0..n {
-            let size = (n - i) * 1000;
-            children.push((size, b.leaf(Kind::File, size, OsStr::new(&format!("f{i}")))));
-            total += size;
+            b.leaf(Some(root), Kind::File, (n - i) * 1000, OsStr::new(&format!("f{i}")));
         }
-        let sub: Vec<_> = (0..15).map(|i| (500, b.leaf(Kind::File, 500, OsStr::new(&format!("g{i}"))))).collect();
-        children.push((7500, b.dir(7500, sub, OsStr::new("sub"))));
-        b.dir(total + 7500, children, OsStr::new("root"));
+        let sub = b.open_dir(Some(root), 0, OsStr::new("sub"));
+        for i in 0..15 {
+            b.leaf(Some(sub), Kind::File, 500, OsStr::new(&format!("g{i}")));
+        }
+        b.close_dir(sub);
+        b.close_dir(root);
         b.finish()
     }
 

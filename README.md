@@ -30,6 +30,9 @@ disk-explorer [PATH] [--json FILE] [-j N]
 Without `--json`, scans `PATH` and opens a window with a treemap of it and the
 current directory's contents listed by size alongside.
 
+- The view fills in live while the scan runs, with folders still being
+  scanned showing what's been found in them so far; navigation is enabled
+  once the scan finishes.
 - Click a directory tile or list entry to open it; right-click, Backspace or
   the breadcrumb goes back up.
 - Double-click a file to show it in Finder (Explorer on Windows; its folder

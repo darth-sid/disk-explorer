@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 use egui::{Align2, vec2};
 
 use crate::scan;
-use crate::tree::{Tree, TreeBuilder};
+use crate::tree::{Live, Tree, TreeBuilder};
+
+const REFRESH: Duration = Duration::from_millis(100);
 
 /// A scan running on a background thread.
 pub struct Scanning {
@@ -15,6 +17,8 @@ pub struct Scanning {
     started: Instant,
     builder: Arc<TreeBuilder>,
     result: Receiver<Tree>,
+    live: Live,
+    refreshed: Option<Instant>,
 }
 
 impl Scanning {
@@ -31,7 +35,7 @@ impl Scanning {
             ctx.request_repaint();
         });
 
-        Scanning { root, started: Instant::now(), builder, result }
+        Scanning { root, started: Instant::now(), builder, result, live: Live::default(), refreshed: None }
     }
 
     /// The finished scan, once there is one.
@@ -47,9 +51,23 @@ impl Scanning {
         &self.root
     }
 
+    /// The tree as scanned so far, refreshed at most every 100 ms since
+    /// each refresh briefly holds up the scanner threads.
+    pub fn live(&mut self) -> &Live {
+        if self.refreshed.is_none_or(|at| at.elapsed() >= REFRESH) {
+            self.builder.refresh(&mut self.live);
+            self.refreshed = Some(Instant::now());
+        }
+        &self.live
+    }
+
+    /// Entries found so far, and seconds since the scan started.
+    pub fn progress(&self) -> (u64, f32) {
+        (self.builder.added(), self.started.elapsed().as_secs_f32())
+    }
+
     pub fn progress_ui(&self, ui: &mut egui::Ui) {
-        let entries = self.builder.added();
-        let elapsed = self.started.elapsed().as_secs_f32();
+        let (entries, elapsed) = self.progress();
         ui.vertical_centered(|ui| {
             ui.add_space(ui.available_height() / 2.0 - 50.0);
             ui.add(egui::Spinner::new().size(28.0));
@@ -58,7 +76,7 @@ impl Scanning {
             ui.add_space(4.0);
             stats_row(ui, &format!("{} entries", group_digits(entries)), &format!("{elapsed:.1}s"));
         });
-        ui.ctx().request_repaint_after(Duration::from_millis(100));
+        ui.ctx().request_repaint_after(REFRESH);
     }
 }
 
@@ -75,7 +93,7 @@ fn stats_row(ui: &mut egui::Ui, left: &str, right: &str) {
     painter.text(center + vec2(8.0, 0.0), Align2::LEFT_CENTER, right, font, color);
 }
 
-fn group_digits(n: u64) -> String {
+pub(super) fn group_digits(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (i, c) in digits.chars().enumerate() {
