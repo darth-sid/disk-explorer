@@ -32,6 +32,9 @@ current directory's contents listed by size alongside.
 
 - Click a directory tile or list entry to open it; right-click, Backspace or
   the breadcrumb goes back up.
+- Double-click a file to open it with its default app.
+- Switch between the treemap and the orbit view (circles sized by disk usage,
+  linked to their contents) from the top bar.
 - Drop a folder onto the window to scan it instead.
 
 Sizes are bytes allocated on disk; a directory's size includes everything

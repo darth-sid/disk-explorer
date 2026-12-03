@@ -1,4 +1,7 @@
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::thread;
 
 use egui::ecolor::Hsva;
 use egui::{
@@ -26,6 +29,8 @@ pub struct Viewer {
 
 struct Scan {
     tree: Tree,
+    /// The scanned directory, for turning nodes back into paths.
+    root: PathBuf,
     /// Path from the root to the directory being viewed.
     trail: Vec<NodeId>,
     /// Child under the pointer in either view, highlighted in both.
@@ -36,9 +41,18 @@ struct Scan {
 }
 
 impl Scan {
-    fn new(tree: Tree) -> Result<Self, String> {
-        let root = tree.root().ok_or("nothing to show: everything is empty")?;
-        Ok(Scan { tree, trail: vec![root], hovered: None, shown_since: None })
+    fn new(tree: Tree, root: PathBuf) -> Result<Self, String> {
+        let top = tree.root().ok_or("nothing to show: everything is empty")?;
+        Ok(Scan { tree, root, trail: vec![top], hovered: None, shown_since: None })
+    }
+
+    /// The path of the entry reached from the current directory via `below`.
+    fn path_of(&self, below: &[NodeId]) -> PathBuf {
+        let mut path = self.root.clone();
+        for &id in self.trail[1..].iter().chain(below) {
+            path.push(self.tree.name(id));
+        }
+        path
     }
 
     fn current(&self) -> NodeId {
@@ -60,7 +74,7 @@ impl Viewer {
     }
 
     fn show(&mut self, tree: Result<Tree, String>, source: &Path) {
-        match tree.and_then(Scan::new) {
+        match tree.and_then(|tree| Scan::new(tree, source.to_owned())) {
             Ok(scan) => {
                 self.scan = Some(scan);
                 self.error = None;
@@ -119,8 +133,8 @@ impl eframe::App for Viewer {
         let mut hovered = None;
 
         egui::Panel::right("list").resizable(true).default_size(360.0).show(ui, |ui| {
-            let (opened, list_hover) = children_list(ui, &scan.tree, current, highlight);
-            nav = opened.map(|child| Nav::Open(vec![child])).or(nav.take());
+            let (list_nav, list_hover) = children_list(ui, &scan.tree, current, highlight);
+            nav = list_nav.or(nav.take());
             hovered = list_hover;
         });
         egui::CentralPanel::default().show(ui, |ui| {
@@ -135,6 +149,13 @@ impl eframe::App for Viewer {
         if hovered != scan.hovered {
             scan.hovered = hovered;
             ui.ctx().request_repaint();
+        }
+        if let Some(Nav::Launch(below)) = &nav {
+            let file = scan.path_of(below);
+            if let Err(e) = launch(&file) {
+                self.error = Some(format!("{}: {e}", file.display()));
+            }
+            return;
         }
         match nav {
             Some(Nav::Open(path)) => scan.trail.extend(path),
@@ -151,6 +172,27 @@ pub(super) enum Nav {
     /// Descend through these directories, outermost first.
     Open(Vec<NodeId>),
     Up,
+    /// Open the file reached via these entries with its default app.
+    Launch(Vec<NodeId>),
+}
+
+/// Hands `path` to the desktop to open, as double-clicking it there would.
+fn launch(path: &Path) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    let mut command = Command::new("open");
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut c = Command::new("cmd");
+        c.args(["/C", "start", ""]);
+        c
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut command = Command::new("xdg-open");
+
+    let mut child = command.arg(path).spawn()?;
+    // Reap the opener once it exits rather than leaving a zombie behind.
+    thread::spawn(move || child.wait());
+    Ok(())
 }
 
 fn empty_state(ui: &mut egui::Ui) {
@@ -160,8 +202,8 @@ fn empty_state(ui: &mut egui::Ui) {
     });
 }
 
-/// Draws `dir`'s children as a treemap. Clicking a directory opens it;
-/// right-clicking goes up a level. Also returns the child under the pointer.
+/// Draws `dir`'s children as a treemap. Clicking a directory opens it,
+/// double-clicking a file launches it and right-clicking goes up a level. Also returns the child under the pointer.
 fn treemap_view(
     ui: &mut egui::Ui,
     tree: &Tree,
@@ -197,17 +239,18 @@ fn treemap_view(
         draw_label(&painter, tile, &display_name(tree, child), node.size);
     }
 
-    let (clicked, up) = (response.clicked(), response.secondary_clicked());
+    let (clicked, double_clicked, up) = (response.clicked(), response.double_clicked(), response.secondary_clicked());
     if let Some(child) = hovered {
         let size = tree.node(child).size;
         let share = 100.0 * size as f64 / tree.node(dir).size.max(1) as f64;
         response.on_hover_text_at_pointer(format!("{}\n{}  ·  {share:.1}%", tree.name(child), human_size(size)));
     }
 
-    let nav = if up {
-        Some(Nav::Up)
-    } else {
-        hovered.filter(|&c| clicked && tree.node(c).kind == Kind::Dir).map(|c| Nav::Open(vec![c]))
+    let nav = match hovered {
+        _ if up => Some(Nav::Up),
+        Some(c) if tree.node(c).kind == Kind::Dir => clicked.then(|| Nav::Open(vec![c])),
+        Some(c) => double_clicked.then(|| Nav::Launch(vec![c])),
+        None => None,
     };
     (nav, hovered)
 }
@@ -274,17 +317,17 @@ fn breadcrumb(ui: &mut egui::Ui, scan: &mut Scan, view: &mut View) {
     }
 }
 
-/// Lists `dir`'s children largest first. Returns a subdirectory the user
-/// opened and the child under the pointer.
+/// Lists `dir`'s children largest first. Clicking a directory opens it;
+/// double-clicking a file launches it. Also returns the child under the pointer.
 fn children_list(
     ui: &mut egui::Ui,
     tree: &Tree,
     dir: NodeId,
     highlight: Option<NodeId>,
-) -> (Option<NodeId>, Option<NodeId>) {
+) -> (Option<Nav>, Option<NodeId>) {
     let parent_size = tree.node(dir).size;
     let children = tree.children(dir);
-    let (mut opened, mut hovered) = (None, None);
+    let (mut nav, mut hovered) = (None, None);
     let row_height = 30.0;
     let visuals = ui.visuals().clone();
 
@@ -340,12 +383,14 @@ fn children_list(
             if response.hovered() {
                 hovered = Some(child);
             }
-            if response.clicked() && node.kind == Kind::Dir {
-                opened = Some(child);
+            if node.kind == Kind::Dir && response.clicked() {
+                nav = Some(Nav::Open(vec![child]));
+            } else if node.kind != Kind::Dir && response.double_clicked() {
+                nav = Some(Nav::Launch(vec![child]));
             }
         }
     });
-    (opened, hovered)
+    (nav, hovered)
 }
 
 pub(super) fn human_size(bytes: u64) -> String {
@@ -357,4 +402,26 @@ pub(super) fn human_size(bytes: u64) -> String {
         unit += 1;
     }
     if unit == 0 { format!("{bytes} B") } else { format!("{size:.1} {}", UNITS[unit]) }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+
+    use super::*;
+    use crate::tree::TreeBuilder;
+
+    #[test]
+    fn path_of_follows_trail_then_given_entries() {
+        let b = TreeBuilder::default();
+        let file = b.leaf(Kind::File, 10, OsStr::new("notes.txt"));
+        let inner = b.dir(10, vec![(10, file)], OsStr::new("inner"));
+        let sub = b.dir(10, vec![(10, inner)], OsStr::new("sub"));
+        b.dir(10, vec![(10, sub)], OsStr::new("scanned"));
+
+        let mut scan = Scan::new(b.finish(), PathBuf::from("/data/scanned")).unwrap();
+        assert_eq!(scan.path_of(&[sub, inner, file]), Path::new("/data/scanned/sub/inner/notes.txt"));
+        scan.trail.push(sub);
+        assert_eq!(scan.path_of(&[inner, file]), Path::new("/data/scanned/sub/inner/notes.txt"));
+    }
 }
