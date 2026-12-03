@@ -183,17 +183,19 @@ pub fn view(
         Item::Node(id) if tree.node(id).kind != Kind::Dir => Some(id),
         _ => None,
     };
+    // A double-click's second click also counts as a click, so it's handled
+    // first and never navigates.
     let nav = match hit {
         _ if up => Some(Nav::Up),
+        Some(i) if double_clicked => match (bodies[i].depth, reveals(i)) {
+            (1, Some(id)) => Some(Nav::Reveal(vec![id])),
+            (2, Some(id)) => opens(bodies[i].parent.unwrap()).map(|parent| Nav::Reveal(vec![parent, id])),
+            _ => None,
+        },
         Some(0) if clicked => Some(Nav::Up),
         Some(i) if clicked => match (bodies[i].depth, opens(i)) {
             (1, Some(id)) => Some(Nav::Open(vec![id])),
             (2, Some(id)) => opens(bodies[i].parent.unwrap()).map(|parent| Nav::Open(vec![parent, id])),
-            _ => None,
-        },
-        Some(i) if double_clicked => match (bodies[i].depth, reveals(i)) {
-            (1, Some(id)) => Some(Nav::Reveal(vec![id])),
-            (2, Some(id)) => opens(bodies[i].parent.unwrap()).map(|parent| Nav::Reveal(vec![parent, id])),
             _ => None,
         },
         _ => None,

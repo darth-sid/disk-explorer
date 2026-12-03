@@ -151,6 +151,12 @@ impl eframe::App for Viewer {
             ui.ctx().request_repaint();
         }
         if let Some(Nav::Reveal(below)) = &nav {
+            // A double-click whose first click changed the view would land on
+            // whatever replaced the original target.
+            let just_changed = scan.shown_since.is_some_and(|(_, since)| now - since < 0.4);
+            if just_changed {
+                return;
+            }
             let file = scan.path_of(below);
             if let Err(e) = reveal(&file) {
                 self.error = Some(format!("{}: {e}", file.display()));
@@ -261,7 +267,7 @@ fn treemap_view(
 
     let nav = match hovered {
         _ if up => Some(Nav::Up),
-        Some(c) if tree.node(c).kind == Kind::Dir => clicked.then(|| Nav::Open(vec![c])),
+        Some(c) if tree.node(c).kind == Kind::Dir => (clicked && !double_clicked).then(|| Nav::Open(vec![c])),
         Some(c) => double_clicked.then(|| Nav::Reveal(vec![c])),
         None => None,
     };
@@ -396,7 +402,7 @@ fn children_list(
             if response.hovered() {
                 hovered = Some(child);
             }
-            if node.kind == Kind::Dir && response.clicked() {
+            if node.kind == Kind::Dir && response.clicked() && !response.double_clicked() {
                 nav = Some(Nav::Open(vec![child]));
             } else if node.kind != Kind::Dir && response.double_clicked() {
                 nav = Some(Nav::Reveal(vec![child]));
