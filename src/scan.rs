@@ -1,11 +1,12 @@
 use std::collections::HashSet;
 use std::ffi::OsStr;
-use std::fs::{self, DirEntry, Metadata};
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::listing::{self, Entry};
 use crate::tree::{Kind, OpenDir, TreeBuilder, disk_size};
 
 /// Walks `path`, adding each node to `out` as soon as its size is known.
@@ -41,7 +42,10 @@ impl Scanner<'_> {
         // Follows a symlink only for the root, since the user named it.
         match fs::metadata(path) {
             Ok(meta) if meta.is_dir() => self.scan_dir(path, disk_size(&meta), None),
-            Ok(meta) => self.leaf(None, &meta, path.file_name().unwrap_or(path.as_os_str())),
+            Ok(meta) => {
+                let name = path.file_name().unwrap_or(path.as_os_str());
+                self.leaf(None, Kind::from_metadata(&meta), disk_size(&meta), name);
+            }
             Err(e) => self.warn(path, &e),
         }
     }
@@ -63,14 +67,14 @@ impl Scanner<'_> {
         if self.parallel {
             rayon::scope(|s| {
                 for entry in self.entries(path) {
-                    if let Some((subdir, size)) = self.visit(entry, dir) {
+                    if let Some((subdir, size)) = self.visit(entry, dir, path) {
                         s.spawn(move |_| self.scan_dir(&subdir, size, Some(dir)));
                     }
                 }
             });
         } else {
             for entry in self.entries(path) {
-                if let Some((subdir, size)) = self.visit(entry, dir) {
+                if let Some((subdir, size)) = self.visit(entry, dir, path) {
                     self.scan_dir(&subdir, size, Some(dir));
                 }
             }
@@ -80,39 +84,24 @@ impl Scanner<'_> {
 
     /// Adds a non-directory entry to `dir`; returns the path and own size of
     /// a directory entry for the caller to scan.
-    fn visit(&self, entry: DirEntry, dir: OpenDir) -> Option<(PathBuf, u64)> {
-        match entry.metadata() {
-            Ok(meta) if meta.is_dir() => return Some((entry.path(), disk_size(&meta))),
-            Ok(meta) if meta.is_symlink() || self.is_repeat_hardlink(&meta) => {}
-            Ok(meta) => self.leaf(Some(dir), &meta, &entry.file_name()),
-            Err(e) => self.warn(&entry.path(), &e),
+    fn visit(&self, entry: Entry, dir: OpenDir, dir_path: &Path) -> Option<(PathBuf, u64)> {
+        match entry.kind {
+            Some(Kind::Dir) => return Some((dir_path.join(&entry.name), entry.size)),
+            None => {}
+            Some(_) if entry.shared.is_some_and(|id| !self.seen_links.lock().unwrap().insert(id)) => {}
+            Some(kind) => self.leaf(Some(dir), kind, entry.size, &entry.name),
         }
         None
     }
 
-    fn leaf(&self, parent: Option<OpenDir>, meta: &Metadata, name: &OsStr) {
-        let size = disk_size(meta);
+    fn leaf(&self, parent: Option<OpenDir>, kind: Kind, size: u64, name: &OsStr) {
         if size > 0 {
-            self.out.leaf(parent, Kind::from_metadata(meta), size, name);
+            self.out.leaf(parent, kind, size, name);
         }
     }
 
-    fn entries<'s>(&'s self, dir: &'s Path) -> impl Iterator<Item = DirEntry> + 's {
-        let entries = fs::read_dir(dir).inspect_err(|e| self.warn(dir, e)).ok();
-        entries.into_iter().flatten().filter_map(move |entry| entry.inspect_err(|e| self.warn(dir, e)).ok())
-    }
-
-    #[cfg(unix)]
-    fn is_repeat_hardlink(&self, meta: &Metadata) -> bool {
-        use std::os::unix::fs::MetadataExt;
-        if meta.nlink() <= 1 {
-            return false;
-        }
-        !self.seen_links.lock().unwrap().insert((meta.dev(), meta.ino()))
-    }
-
-    #[cfg(not(unix))]
-    fn is_repeat_hardlink(&self, _meta: &Metadata) -> bool {
-        false
+    fn entries<'s>(&'s self, dir: &Path) -> impl Iterator<Item = Entry> + 's {
+        let entries = listing::read_dir(dir).inspect_err(|e| self.warn(dir, e)).ok();
+        entries.into_iter().flatten().filter_map(|entry| entry.inspect_err(|(path, e)| self.warn(path, e)).ok())
     }
 }
