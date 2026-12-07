@@ -3,6 +3,12 @@
 Scans a directory and shows where the space goes as a treemap, for finding
 what to clean up.
 
+## Install
+
+```sh
+brew install darth-sid/tap/disk-explorer
+```
+
 ## Build
 
 ```sh

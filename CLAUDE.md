@@ -12,6 +12,13 @@ target/release/disk-explorer PATH --json FILE  # write the tree as JSON, no wind
 target/release/disk-explorer PATH -j 1         # single-threaded; -j 0 (default) = one per core
 ```
 
+## Homebrew
+
+Shipped through `darth-sid/homebrew-tap` (`Formula/disk-explorer.rb`). A release is a `vX.Y.Z` tag pushed here; the tap's autobump opens the formula PR. The formula relies on:
+- Build: `cargo install` at the repo root (`std_cargo_args`).
+- Version: `disk-explorer --version` prints `disk-explorer <version>`, from `Cargo.toml` via clap. Bump `Cargo.toml` before tagging.
+- Test (offline, no window): `disk-explorer DIR --json out.json` on a folder holding one file writes JSON containing `"name":"a.txt","kind":"file"`.
+
 ## Where things are
 
 | File | What's in it |
