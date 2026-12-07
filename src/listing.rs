@@ -225,3 +225,85 @@ mod bulk {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::CString;
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+    use crate::testing::TempDir;
+
+    type Summary = (OsString, Option<Kind>, u64, Option<(u64, u64)>);
+
+    fn summarize(entries: impl Iterator<Item = EntryResult>) -> Vec<Summary> {
+        let mut out: Vec<_> = entries
+            .map(|entry| {
+                let entry = entry.map_err(|(_, e)| e).unwrap();
+                (entry.name, entry.kind, entry.size, entry.shared)
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    /// A file, an empty file, a directory, a symlink, a FIFO and two hard
+    /// links to one file.
+    fn mixed_dir() -> TempDir {
+        let dir = TempDir::new();
+        dir.file("file", 10_000);
+        dir.file("empty", 0);
+        dir.file("sub/inner", 10);
+        symlink(dir.path().join("file"), dir.path().join("link")).unwrap();
+        let fifo = CString::new(dir.path().join("fifo").into_os_string().into_encoded_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o644) }, 0);
+        let linked = dir.file("hard1", 5_000);
+        fs::hard_link(&linked, dir.path().join("hard2")).unwrap();
+        dir
+    }
+
+    #[test]
+    fn reports_kind_size_and_shared_files() {
+        let dir = mixed_dir();
+        let entries = summarize(read_dir(dir.path()).unwrap());
+        let get = |name: &str| entries.iter().find(|e| e.0 == name).unwrap();
+
+        assert_eq!(entries.len(), 7);
+        assert_eq!(get("file").1, Some(Kind::File));
+        assert_eq!(get("file").2, disk_size(&fs::metadata(dir.path().join("file")).unwrap()));
+        assert_eq!(get("empty").2, 0);
+        assert_eq!(get("sub").1, Some(Kind::Dir));
+        assert_eq!(get("link").1, None);
+        assert_eq!(get("fifo").1, Some(Kind::Other));
+        assert_eq!(get("file").3, None);
+        assert!(get("hard1").3.is_some());
+        assert_eq!(get("hard1").3, get("hard2").3);
+    }
+
+    #[test]
+    fn missing_directory_is_an_error() {
+        let dir = TempDir::new();
+        assert!(read_dir(&dir.path().join("missing")).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn bulk_listing_matches_portable() {
+        let dir = mixed_dir();
+        let bulk = bulk::Entries::open(dir.path()).unwrap().expect("temp dir supports bulk reads");
+        assert_eq!(summarize(bulk), summarize(portable(dir.path()).unwrap()));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn bulk_listing_spans_several_buffers() {
+        let dir = TempDir::new();
+        let long = "n".repeat(200);
+        for i in 0..1_000 {
+            dir.file(&format!("{long}{i}"), 0);
+        }
+        let bulk = summarize(bulk::Entries::open(dir.path()).unwrap().unwrap());
+        assert_eq!(bulk.len(), 1_000);
+        assert_eq!(bulk, summarize(portable(dir.path()).unwrap()));
+    }
+}

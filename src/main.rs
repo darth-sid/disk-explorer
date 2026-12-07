@@ -1,6 +1,8 @@
 mod export;
 mod listing;
 mod scan;
+#[cfg(test)]
+mod testing;
 mod tree;
 mod ui;
 

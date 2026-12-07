@@ -90,6 +90,14 @@ mod tests {
     }
 
     #[test]
+    fn names_other_kinds() {
+        let builder = TreeBuilder::default();
+        builder.leaf(None, Kind::Other, 8, OsStr::new("fifo"));
+
+        assert_eq!(json(&builder.finish()), "{\"name\":\"fifo\",\"kind\":\"other\",\"size\":8}\n");
+    }
+
+    #[test]
     fn empty_tree_is_null() {
         assert_eq!(json(&Tree::default()), "null\n");
     }

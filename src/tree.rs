@@ -372,6 +372,25 @@ mod tests {
     }
 
     #[test]
+    fn reuses_slots_of_closed_directories() {
+        let builder = TreeBuilder::default();
+        let root = builder.open_dir(None, 0, name("root"));
+        let first = builder.open_dir(Some(root), 0, name("first"));
+        builder.leaf(Some(first), Kind::File, 10, name("a"));
+        builder.close_dir(first);
+        let second = builder.open_dir(Some(root), 0, name("second"));
+        builder.leaf(Some(second), Kind::File, 20, name("b"));
+        builder.close_dir(second);
+        builder.close_dir(root);
+
+        let tree = builder.finish();
+        let root = tree.root().unwrap();
+        let names: Vec<_> = tree.children(root).iter().map(|&c| tree.name(c)).collect();
+        assert_eq!(names, ["second", "first"]);
+        assert_eq!(tree.node(root).size, 30);
+    }
+
+    #[test]
     fn empty_tree_has_no_root() {
         assert!(TreeBuilder::default().finish().root().is_none());
     }
