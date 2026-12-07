@@ -296,7 +296,7 @@ fn treemap_view(
         }
 
         let tile = if rect.width() > 3.0 && rect.height() > 3.0 { rect.shrink(1.0) } else { rect };
-        let mut fill = tile_color(index, node.kind);
+        let mut fill = tile_color(index, node.kind());
         if under_pointer || highlight == Some(child) {
             fill = fill.lerp_to_gamma(Color32::WHITE, 0.3);
             painter.rect(tile, 3.0, fill, Stroke::new(1.5, Color32::WHITE), StrokeKind::Inside);
@@ -315,7 +315,7 @@ fn treemap_view(
 
     let nav = match hovered {
         _ if up => Some(Nav::Up),
-        Some(c) if tree.node(c).kind == Kind::Dir => (clicked && !double_clicked).then(|| Nav::Open(vec![c])),
+        Some(c) if tree.node(c).kind() == Kind::Dir => (clicked && !double_clicked).then(|| Nav::Open(vec![c])),
         Some(c) => double_clicked.then(|| Nav::Reveal(vec![c])),
         None => None,
     };
@@ -334,7 +334,7 @@ pub(super) fn tile_color(index: usize, kind: Kind) -> Color32 {
 
 pub(super) fn display_name(tree: &Tree, id: NodeId) -> String {
     let name = tree.name(id);
-    if tree.node(id).kind == Kind::Dir { format!("{name}/") } else { name.to_owned() }
+    if tree.node(id).kind() == Kind::Dir { format!("{name}/") } else { name.to_owned() }
 }
 
 fn draw_label(painter: &Painter, tile: Rect, name: &str, size: u64) {
@@ -411,7 +411,7 @@ fn children_list(
                 painter.rect_filled(rect, 4.0, visuals.faint_bg_color);
             }
 
-            let color = tile_color(index, node.kind);
+            let color = tile_color(index, node.kind());
             let swatch = Rect::from_center_size(rect.left_center() + vec2(14.0, -2.0), vec2(10.0, 10.0));
             painter.rect_filled(swatch, 2.0, color);
 
@@ -450,9 +450,9 @@ fn children_list(
             if response.hovered() {
                 hovered = Some(child);
             }
-            if node.kind == Kind::Dir && response.clicked() && !response.double_clicked() {
+            if node.kind() == Kind::Dir && response.clicked() && !response.double_clicked() {
                 nav = Some(Nav::Open(vec![child]));
-            } else if node.kind != Kind::Dir && response.double_clicked() {
+            } else if node.kind() != Kind::Dir && response.double_clicked() {
                 nav = Some(Nav::Reveal(vec![child]));
             }
         }

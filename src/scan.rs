@@ -124,7 +124,7 @@ mod tests {
     fn flatten(tree: &Tree) -> Vec<(String, Kind, u64)> {
         fn walk(tree: &Tree, id: u32, prefix: &str, out: &mut Vec<(String, Kind, u64)>) {
             let path = format!("{prefix}/{}", tree.name(id));
-            out.push((path.clone(), tree.node(id).kind, tree.node(id).size));
+            out.push((path.clone(), tree.node(id).kind(), tree.node(id).size));
             for &child in tree.children(id) {
                 walk(tree, child, &path, out);
             }
@@ -198,7 +198,7 @@ mod tests {
 
         let tree = scan_tree(&file, false);
         let root = tree.root().unwrap();
-        assert_eq!((tree.name(root), tree.node(root).kind), ("only", Kind::File));
+        assert_eq!((tree.name(root), tree.node(root).kind()), ("only", Kind::File));
         assert_eq!(tree.node(root).size, size_on_disk(&file));
     }
 

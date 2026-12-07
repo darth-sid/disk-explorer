@@ -53,7 +53,7 @@ pub fn layout(tree: &Tree, dir: NodeId, bounds: Rect) -> Orbits {
     for (index, (item, size, start, span)) in fan(tree, dir, MAX_CHILDREN, -PI / 2.0, TAU).into_iter().enumerate() {
         slots.push(Slot { item, size, angle: start + span / 2.0, span, parent: Some(0), depth: 1, slot: index });
         if let Item::Node(child) = item
-            && tree.node(child).kind == Kind::Dir
+            && tree.node(child).kind() == Kind::Dir
         {
             let parent = slots.len() - 1;
             for (index, (item, size, start, span)) in fan(tree, child, MAX_GRANDCHILDREN, start, span).into_iter().enumerate() {
@@ -120,9 +120,9 @@ pub fn view(
         let color = match (body.item, body.depth) {
             (_, 0) => visuals.widgets.inactive.bg_fill,
             (Item::Rest { .. }, _) => Color32::from_gray(85),
-            (Item::Node(id), 1) => tile_color(body.slot, tree.node(id).kind),
+            (Item::Node(id), 1) => tile_color(body.slot, tree.node(id).kind()),
             (Item::Node(id), _) => {
-                let fade = if tree.node(id).kind == Kind::Dir { 0.25 } else { 0.45 };
+                let fade = if tree.node(id).kind() == Kind::Dir { 0.25 } else { 0.45 };
                 colors[body.parent.unwrap()].lerp_to_gamma(visuals.panel_fill, fade)
             }
         };
@@ -176,11 +176,11 @@ pub fn view(
     }
 
     let opens = |i: usize| match bodies[i].item {
-        Item::Node(id) if tree.node(id).kind == Kind::Dir => Some(id),
+        Item::Node(id) if tree.node(id).kind() == Kind::Dir => Some(id),
         _ => None,
     };
     let reveals = |i: usize| match bodies[i].item {
-        Item::Node(id) if tree.node(id).kind != Kind::Dir => Some(id),
+        Item::Node(id) if tree.node(id).kind() != Kind::Dir => Some(id),
         _ => None,
     };
     // A double-click's second click also counts as a click, so it's handled

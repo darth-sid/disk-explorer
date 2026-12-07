@@ -41,11 +41,32 @@ pub fn disk_size(meta: &Metadata) -> u64 {
 pub type NodeId = u32;
 
 pub struct Node {
-    pub kind: Kind,
     /// Bytes on disk, including all descendants for directories.
     pub size: u64,
+    /// The top two bits of its length hold the node's `Kind`, keeping a node
+    /// at 24 bytes rather than 32.
     name: Span,
     children: Span,
+}
+
+const _: () = assert!(size_of::<Node>() == 24);
+
+const KIND_SHIFT: u32 = 30;
+/// Longest name a node can hold. Real names are at most a few hundred bytes.
+const MAX_NAME: u32 = (1 << KIND_SHIFT) - 1;
+
+impl Node {
+    pub fn kind(&self) -> Kind {
+        match self.name.len >> KIND_SHIFT {
+            0 => Kind::File,
+            1 => Kind::Dir,
+            _ => Kind::Other,
+        }
+    }
+
+    fn name_range(&self) -> Range<usize> {
+        Span { start: self.name.start, len: self.name.len & MAX_NAME }.range()
+    }
 }
 
 /// A range in one of `Tree`'s shared buffers.
@@ -62,7 +83,7 @@ impl Span {
 }
 
 /// A scanned directory tree. Names share one string and child lists one
-/// array, so each node costs a fixed 32 bytes plus its name.
+/// array, so each node costs a fixed 24 bytes plus its name.
 #[derive(Default)]
 pub struct Tree {
     nodes: Vec<Node>,
@@ -82,7 +103,7 @@ impl Tree {
     }
 
     pub fn name(&self, id: NodeId) -> &str {
-        &self.names[self.node(id).name.range()]
+        &self.names[self.node(id).name_range()]
     }
 
     /// Largest first.
@@ -91,11 +112,17 @@ impl Tree {
     }
 
     fn push(&mut self, kind: Kind, size: u64, name: &str, children: &[NodeId]) -> NodeId {
-        let name_span = Span { start: self.names.len() as u32, len: name.len() as u32 };
+        assert!(name.len() <= MAX_NAME as usize, "name too long for a node");
+        let kind_bits = match kind {
+            Kind::File => 0,
+            Kind::Dir => 1,
+            Kind::Other => 2,
+        };
+        let name_span = Span { start: self.names.len() as u32, len: name.len() as u32 | kind_bits << KIND_SHIFT };
         self.names.push_str(name);
         let children_span = Span { start: self.edges.len() as u32, len: children.len() as u32 };
         self.edges.extend_from_slice(children);
-        self.nodes.push(Node { kind, size, name: name_span, children: children_span });
+        self.nodes.push(Node { size, name: name_span, children: children_span });
         (self.nodes.len() - 1) as NodeId
     }
 
@@ -314,9 +341,9 @@ impl<'a> Snapshot<'a> {
         let copied: Vec<(u64, NodeId)> =
             children(depth).into_iter().map(|c| (self.size(c), self.copy(c, depth - 1, out))).collect();
         match source {
-            Source::Finished(id) if tree.node(id).kind != Kind::Dir => {
+            Source::Finished(id) if tree.node(id).kind() != Kind::Dir => {
                 let node = tree.node(id);
-                out.push(node.kind, node.size, tree.name(id), &[])
+                out.push(node.kind(), node.size, tree.name(id), &[])
             }
             Source::Finished(id) => out.push_dir(tree.node(id).size, tree.name(id), copied),
             Source::Open(slot) => out.push_dir(self.totals[slot], &self.state.open(OpenDir(slot)).name, copied),

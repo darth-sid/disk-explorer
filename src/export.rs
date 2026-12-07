@@ -16,8 +16,8 @@ fn write_node(tree: &Tree, id: NodeId, out: &mut impl Write) -> io::Result<()> {
     let node = tree.node(id);
     out.write_all(b"{\"name\":")?;
     write_string(tree.name(id), out)?;
-    write!(out, ",\"kind\":\"{}\",\"size\":{}", kind_name(node.kind), node.size)?;
-    if node.kind == Kind::Dir {
+    write!(out, ",\"kind\":\"{}\",\"size\":{}", kind_name(node.kind()), node.size)?;
+    if node.kind() == Kind::Dir {
         out.write_all(b",\"children\":[")?;
         for (i, &child) in tree.children(id).iter().enumerate() {
             if i > 0 {

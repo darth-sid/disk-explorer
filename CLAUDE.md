@@ -62,7 +62,7 @@ Data flows `main.rs` → `scan.rs` → `listing.rs` per directory → `TreeBuild
 - **Symlinks are skipped,** because a link has no size of its own. A symlinked root is the exception, because the user named it.
 - **Anything totalling 0 bytes is dropped,** because it has no use in a space view.
 - **The tree is a compact arena,** because the user's requirement is not to hold more than needed:
-  - 32-byte nodes with `u32` ids; all names share one `String`, and all child lists share one `Vec`.
+  - 24-byte nodes with `u32` ids: the kind lives in the top two bits of the name length. All names share one `String`, and all child lists share one `Vec`.
   - Nodes are added post-order, children before parents, so the root is last.
   - While a directory is open, the scanner holds only a (size, id) pair per child.
 - **`TreeBuilder` owns open directories,** keeping each one with the children found so far. `close_dir` adds a directory to the tree and to its parent in one step, so the live view never sees it in neither place.
