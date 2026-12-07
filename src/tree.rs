@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::ffi::OsStr;
 use std::fs::Metadata;
 use std::ops::Range;
@@ -99,7 +100,7 @@ impl Tree {
     }
 
     fn push_dir(&mut self, size: u64, name: &str, mut children: Vec<(u64, NodeId)>) -> NodeId {
-        children.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+        children.sort_unstable_by_key(|&(size, _)| Reverse(size));
         let ids: Vec<NodeId> = children.into_iter().map(|(_, id)| id).collect();
         self.push(Kind::Dir, size, name, &ids)
     }

@@ -52,12 +52,12 @@ pub fn layout(tree: &Tree, dir: NodeId, bounds: Rect) -> Orbits {
     let mut slots = vec![Slot { item: Item::Node(dir), size: tree.node(dir).size, angle: 0.0, span: TAU, parent: None, depth: 0, slot: 0 }];
     for (index, (item, size, start, span)) in fan(tree, dir, MAX_CHILDREN, -PI / 2.0, TAU).into_iter().enumerate() {
         slots.push(Slot { item, size, angle: start + span / 2.0, span, parent: Some(0), depth: 1, slot: index });
-        if let Item::Node(child) = item {
-            if tree.node(child).kind == Kind::Dir {
-                let parent = slots.len() - 1;
-                for (index, (item, size, start, span)) in fan(tree, child, MAX_GRANDCHILDREN, start, span).into_iter().enumerate() {
-                    slots.push(Slot { item, size, angle: start + span / 2.0, span, parent: Some(parent), depth: 2, slot: index });
-                }
+        if let Item::Node(child) = item
+            && tree.node(child).kind == Kind::Dir
+        {
+            let parent = slots.len() - 1;
+            for (index, (item, size, start, span)) in fan(tree, child, MAX_GRANDCHILDREN, start, span).into_iter().enumerate() {
+                slots.push(Slot { item, size, angle: start + span / 2.0, span, parent: Some(parent), depth: 2, slot: index });
             }
         }
     }

@@ -49,11 +49,11 @@ fn write_string(s: &str, out: &mut impl Write) -> io::Result<()> {
             c if c < ' ' => format!("\\u{:04x}", c as u32),
             _ => continue,
         };
-        out.write_all(s[start..i].as_bytes())?;
+        out.write_all(&s.as_bytes()[start..i])?;
         out.write_all(escaped.as_bytes())?;
         start = i + c.len_utf8();
     }
-    out.write_all(s[start..].as_bytes())?;
+    out.write_all(&s.as_bytes()[start..])?;
     out.write_all(b"\"")
 }
 

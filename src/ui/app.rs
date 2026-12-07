@@ -327,7 +327,7 @@ fn treemap_view(
 /// Directories are vivid and files softer, so structure stands out.
 pub(super) fn tile_color(index: usize, kind: Kind) -> Color32 {
     let hue = (index as f32 * 0.618_034).fract();
-    let value_shift = if index % 2 == 0 { 0.0 } else { -0.14 };
+    let value_shift = if index.is_multiple_of(2) { 0.0 } else { -0.14 };
     let (saturation, value) = if kind == Kind::Dir { (0.85, 0.66) } else { (0.6, 0.5) };
     Hsva::new(hue, saturation, value + value_shift, 1.0).into()
 }
